@@ -1,0 +1,90 @@
+import os
+import subprocess
+from pathlib import Path
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify, render_template, request
+from openai import OpenAI, OpenAIError
+
+import backtest
+from replay import parse_strategy_sections, request_strategy
+
+
+app = Flask(__name__)
+
+SAFE_BACKTEST_INPUT_ERRORS = {
+    backtest.HISTORY_LIMIT_ERROR,
+    "Ticker must be a nonblank string.",
+    "Enter a single stock ticker.",
+    "Start and end dates are required as ISO date strings (YYYY-MM-DD).",
+    "Start and end dates must be valid ISO dates (YYYY-MM-DD).",
+    "Start and end dates must use YYYY-MM-DD.",
+    "Start date must be before end date.",
+    "The 5/20 crossover backtest needs at least 21 daily bars.",
+}
+
+
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+@app.post("/api/generate")
+def generate():
+    payload = request.get_json(silent=True)
+    idea = payload.get("idea") if isinstance(payload, dict) else None
+    if not isinstance(idea, str) or not idea.strip():
+        return jsonify(error="Please enter a trading idea as text."), 400
+    idea = idea.strip()
+
+    try:
+        load_dotenv(Path(__file__).with_name(".env"))
+    except (OSError, UnicodeError):
+        return jsonify(error="Could not read the server's .env file."), 500
+
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return jsonify(error="OPENAI_API_KEY is missing from the server configuration."), 503
+
+    try:
+        with OpenAI(api_key=api_key, max_retries=0, timeout=120.0) as client:
+            response = request_strategy(client, idea)
+    except OpenAIError:
+        return jsonify(error="OpenAI request failed. Check server configuration or try again."), 502
+
+    text = response.output_text
+    if response.status != "completed" or not isinstance(text, str) or not text.strip():
+        return jsonify(error="OpenAI returned an incomplete or empty response."), 502
+    try:
+        brief, explanation, code = parse_strategy_sections(text)
+    except ValueError as error:
+        return jsonify(error=str(error)), 502
+
+    return jsonify(text=text, brief=brief, explanation=explanation, code=code)
+
+
+@app.post("/api/backtest-example")
+def backtest_example():
+    payload = request.get_json(silent=True)
+    fields = {"example_strategy", "ticker", "start_date", "end_date"}
+    if not isinstance(payload, dict) or set(payload) != fields:
+        return jsonify(error="Provide only example_strategy, ticker, start_date, and end_date as a JSON object."), 400
+    if payload["example_strategy"] != "reviewed_sma_5_20":
+        return jsonify(error="Choose the reviewed_sma_5_20 example strategy."), 400
+    if any(not isinstance(payload[field], str) or not payload[field].strip()
+           for field in ("ticker", "start_date", "end_date")):
+        return jsonify(error="Ticker, start_date, and end_date must be nonblank text."), 400
+
+    try:
+        report = backtest.run_backtest(payload["ticker"], payload["start_date"], payload["end_date"])
+    except ValueError as error:
+        message = str(error)
+        return jsonify(error=message if message in SAFE_BACKTEST_INPUT_ERRORS else "Invalid backtest inputs."), 400
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return jsonify(error="Reviewed-example backtest is unavailable. Check price-data availability and the local sandbox, then try again."), 503
+
+    return jsonify({key: value for key, value in report.items() if key != "generated_code_executed"})
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", debug=False, load_dotenv=False)

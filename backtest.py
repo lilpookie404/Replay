@@ -7,7 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from market_data import download_daily_prices
+from numeric_eval.backtest import MAX_DAILY_BARS
 from numeric_eval_runner import BASELINE_REVIEW, image_id, load_baseline, run_container
+
+
+HISTORY_LIMIT_ERROR = f"The reviewed example supports at most {MAX_DAILY_BARS} daily bars. Shorten the date range."
 
 
 def run_backtest(ticker: str, start_date: str, end_date: str) -> dict:
@@ -15,11 +19,16 @@ def run_backtest(ticker: str, start_date: str, end_date: str) -> dict:
     prices = download_daily_prices(ticker, start_date, end_date)
     if len(prices) < 21:
         raise ValueError("The 5/20 crossover backtest needs at least 21 daily bars.")
-    baseline, digest = load_baseline(BASELINE_REVIEW)
-    strategy = next((item for item in baseline
-                     if item["id"] == "moving_average_execution_timing"), None)
+    if len(prices) > MAX_DAILY_BARS:
+        raise ValueError(HISTORY_LIMIT_ERROR)
+    try:
+        baseline, digest = load_baseline(BASELINE_REVIEW)
+        strategy = next((item for item in baseline
+                         if item["id"] == "moving_average_execution_timing"), None)
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
+        raise RuntimeError("The reviewed baseline is unavailable or invalid.") from error
     if strategy is None:
-        raise ValueError("The reviewed moving-average strategy is missing.")
+        raise RuntimeError("The reviewed moving-average strategy is missing.")
     image = image_id()
     worker = Path(__file__).with_name("numeric_eval") / "backtest.py"
     worker_bytes = worker.read_bytes()
@@ -36,7 +45,10 @@ def run_backtest(ticker: str, start_date: str, end_date: str) -> dict:
         (inputs / "check.py").write_bytes(worker_bytes)
         for path in inputs.iterdir():
             path.chmod(0o444)
-        report = run_container(strategy["id"], image, inputs)
+        try:
+            report = run_container(strategy["id"], image, inputs)
+        except ValueError as error:
+            raise RuntimeError("The sandbox report is invalid.") from error
     if not isinstance(report.get("summary"), dict) or not report["summary"]:
         raise RuntimeError("The sandbox returned no backtest summary.")
     report.update(

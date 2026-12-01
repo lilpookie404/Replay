@@ -9,6 +9,14 @@ from openai import APITimeoutError
 import replay
 
 
+def strategy_response():
+    return (
+        "## Brief\nBuy when the fast average crosses above the slow average.\n\n"
+        "## Explanation\nBuy on the 5/20 crossover and sell on the reverse crossover.\n\n"
+        "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```"
+    )
+
+
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(
@@ -21,7 +29,7 @@ class ReplayTests(unittest.TestCase):
     def test_space_padded_idea_is_trimmed(self):
         fake_response = SimpleNamespace(
             status="completed",
-            output_text="Explanation: Buy on a breakout.\nCode:\n```python\nsignals = []\n```",
+            output_text=strategy_response(),
         )
         request = self.openai.return_value.__enter__.return_value.responses.create
         request.return_value = fake_response
@@ -41,6 +49,45 @@ class ReplayTests(unittest.TestCase):
             request.call_args.kwargs["input"],
             "Buy when the price breaks above resistance.",
         )
+
+    def test_strategy_request_asks_for_a_short_readable_explanation(self):
+        client = Mock()
+        replay.request_strategy(client, "Buy a breakout.")
+
+        instructions = client.responses.create.call_args.kwargs["instructions"]
+        self.assertIn("## Brief", instructions)
+        self.assertIn("## Explanation", instructions)
+        self.assertIn("one or two short sentences", instructions)
+        self.assertIn("When it buys", instructions)
+        self.assertIn("When it sells", instructions)
+        self.assertIn("Key assumptions", instructions)
+
+    def test_parses_distinct_brief_explanation_and_code(self):
+        text = (
+            "## Brief\nBuy after a breakout and sell when the trend weakens.\n\n"
+            "## Explanation\n### When it buys\nIt waits for the next day's open.\n\n"
+            "## Code\n```python\nsignals = []\n```"
+        )
+        for response in [text, text.replace("\n", "\r\n")]:
+            with self.subTest(response=response):
+                self.assertEqual(
+                    replay.parse_strategy_sections(response),
+                    (
+                        "Buy after a breakout and sell when the trend weakens.",
+                        "### When it buys\nIt waits for the next day's open.",
+                        "signals = []",
+                    ),
+                )
+
+    def test_rejects_missing_or_repeated_brief(self):
+        for text in [
+            "## Explanation\nBuy after a breakout.\n## Code\n```python\nsignals = []\n```",
+            "## Brief\nBuy after a breakout.\n## Explanation\nBuy after a breakout.\n"
+            "## Code\n```python\nsignals = []\n```",
+        ]:
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, "brief"):
+                    replay.parse_strategy_sections(text)
 
     def test_empty_answer_requests_an_idea(self):
         with patch("builtins.input", return_value=""):
@@ -63,7 +110,7 @@ class ReplayTests(unittest.TestCase):
             (
                 "Explanation: Buy.\n```python\nsignals = []\n```\n"
                 "```python\ndef strategy(:\n    pass\n```",
-                "invalid Python",
+                "more than one Python code block",
             ),
         ]
         for response, error in cases:
@@ -71,10 +118,38 @@ class ReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     replay.validate_response(response)
 
-    def test_explanation_can_follow_code(self):
-        replay.validate_response(
-            "```python\nsignals = []\n```\nExplanation: Buy on a breakout."
+    def test_extracts_explanation_and_code_before_or_after_prose(self):
+        code = "def strategy():\n    return []"
+        cases = [
+            (
+                "## Explanation\nBuy on a breakout.\n\n## Code\n"
+                "```python\ndef strategy():\n    return []\n```",
+                "Buy on a breakout.",
+            ),
+            (
+                "```python\ndef strategy():\n    return []\n```\n"
+                "Explanation: Buy on a breakout.",
+                "Explanation: Buy on a breakout.",
+            ),
+            (
+                "Buy on a breakout.\n\n"
+                "```python\ndef strategy():\n    return []\n```\n"
+                "\nExit when the price falls.",
+                "Buy on a breakout.\n\n\n\nExit when the price falls.",
+            ),
+        ]
+        for text, explanation in cases:
+            with self.subTest(text=text):
+                self.assertEqual(replay.validate_response(text), (explanation, code))
+
+    def test_rejects_multiple_python_blocks_even_when_both_are_valid(self):
+        text = (
+            "Explanation: Buy on a breakout.\n"
+            "```python\nsignals = []\n```\n"
+            "```python\ntrades = []\n```"
         )
+        with self.assertRaisesRegex(ValueError, "more than one Python code block"):
+            replay.validate_response(text)
 
     def test_invalid_python_is_not_displayed(self):
         request = self.openai.return_value.__enter__.return_value.responses.create
@@ -89,18 +164,28 @@ class ReplayTests(unittest.TestCase):
         self.assertNotIn("def strategy(:", self.output.getvalue())
 
     def test_generated_code_is_printed_without_execution(self):
-        response_text = (
-            "Explanation: Example code for inspection.\n"
-            "```python\nraise RuntimeError('Generated code was executed')\n```"
-        )
         request = self.openai.return_value.__enter__.return_value.responses.create
-        request.return_value = SimpleNamespace(
-            status="completed", output_text=response_text
-        )
-        with patch("builtins.input", return_value="Buy on a breakout."):
-            replay.main()
+        for idea in ["Buy the 5/20 SMA crossover.", "Buy below RSI 30, sell above 70."]:
+            with self.subTest(idea=idea):
+                response_text = strategy_response()
+                request.return_value = SimpleNamespace(status="completed", output_text=response_text)
+                with patch("builtins.input", return_value=idea):
+                    replay.main()
 
-        self.assertIn(response_text, self.output.getvalue())
+                self.assertIn(response_text, self.output.getvalue())
+
+    def test_model_backtest_claim_is_not_part_of_parsed_strategy(self):
+        text = strategy_response().replace(
+            "Buy when the fast average crosses above the slow average.", "Buy below RSI 30."
+        ).replace(
+            "Buy on the 5/20 crossover and sell on the reverse crossover.", "Sell above RSI 70."
+        )
+        text += '\n## Backtest specification\n```json\n{"type":"sma_crossover","fast":5,"slow":20}\n```'
+
+        self.assertEqual(replay.parse_strategy_sections(text), (
+            "Buy below RSI 30.", "Sell above RSI 70.",
+            "raise RuntimeError('Generated code was executed')",
+        ))
 
     def test_request_timeout_shows_clear_error(self):
         request = self.openai.return_value.__enter__.return_value.responses.create

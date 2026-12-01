@@ -22,6 +22,8 @@ def validate_response(text):
     ))
     if not blocks:
         raise ValueError("AI response is missing a fenced Python code block.")
+    if len(blocks) > 1:
+        raise ValueError("AI response contains more than one Python code block; expected exactly one.")
 
     prose = re.sub(
         r"^[ \t]*```[^\n]*\n.*?^[ \t]*```[ \t]*\r?$",
@@ -35,25 +37,59 @@ def validate_response(text):
     ):
         raise ValueError("AI response is missing a plain-English explanation.")
 
-    for block in blocks:
-        code = block.group(1)
-        if not code.strip():
-            raise ValueError("AI response contains an empty Python code block.")
-        try:
-            ast.parse(code)
-        except SyntaxError as error:
-            raise ValueError(
-                f"AI response contains invalid Python (line {error.lineno}: {error.msg})."
-            ) from error
+    code = blocks[0].group(1)
+    if not code.strip():
+        raise ValueError("AI response contains an empty Python code block.")
+    try:
+        ast.parse(code)
+    except SyntaxError as error:
+        raise ValueError(
+            f"AI response contains invalid Python (line {error.lineno}: {error.msg})."
+        ) from error
+
+    explanation = "\n".join(
+        line for line in prose.splitlines()
+        if line.strip(" \t#*:").lower() not in {"explanation", "code"}
+    ).strip()
+    return explanation, code.strip("\r\n")
+
+
+def parse_strategy_sections(text):
+    text = text.replace("\r\n", "\n")
+    _, code = validate_response(text)
+    sections = re.search(
+        r"(?ms)^[ \t]*## Brief[ \t]*\n(?P<brief>.*?)"
+        r"^[ \t]*## Explanation[ \t]*\n(?P<explanation>.*?)"
+        r"^[ \t]*## Code[ \t]*\n",
+        text,
+    )
+    if not sections:
+        raise ValueError("AI response is missing the brief or explanation section.")
+    brief = sections.group("brief").strip()
+    explanation = sections.group("explanation").strip()
+    if not brief:
+        raise ValueError("AI response has an empty brief.")
+    if not explanation:
+        raise ValueError("AI response has an empty explanation.")
+    if brief.casefold() == explanation.casefold():
+        raise ValueError("AI response repeated the brief as the explanation.")
+    return brief, explanation, code
 
 
 def request_strategy(client, idea):
     return client.responses.create(
-        model="gpt-5-mini",
+        model="gpt-6-luna",
         instructions=(
             "Turn the user's trading idea into Python strategy code. "
-            "Return two sections: Explanation (plain English, including "
-            "assumptions) and Code (inside a fenced ```python code block). "
+            "Return exactly three sections in order: ## Brief, ## Explanation, "
+            "and ## Code. Under ## Brief, give one or two short sentences "
+            "that summarize the buy and sell idea in everyday language, "
+            "without formulas or implementation details. Under ## Explanation, "
+            "give the detailed reasoning with headings When it buys, When it "
+            "sells, and Key assumptions. Do not repeat the Brief there. "
+            "Explain technical terms briefly and avoid a line-by-line code "
+            "walkthrough. Put Python inside one fenced ```python code block "
+            "under ## Code. "
             "State signal timing, fill timing and prices, and return accounting; "
             "use the same conventions in the explanation, trade log, and code. "
             "For next-bar execution, leave a signal unfilled when there is no "
@@ -109,7 +145,7 @@ def main():
             print("Error: OpenAI returned an incomplete or empty response.")
             return
         try:
-            validate_response(response.output_text)
+            parse_strategy_sections(response.output_text)
         except ValueError as error:
             print(f"Error: {error}")
         else:

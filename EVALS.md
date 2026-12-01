@@ -128,6 +128,16 @@ end is exclusive. `download_daily_prices` fetches adjusted daily Open/Close
 prices from yfinance. At least 21 returned bars are required for the current
 5/20 SMA crossover to compare both current and previous complete windows.
 
+Chart reports support at most 365 returned daily bars. Longer histories are
+rejected after download validation and before loading the baseline or starting
+Docker; the web API returns a safe 400 error asking for a shorter date range.
+The report keeps every daily equity and drawdown point without rounding or
+downsampling. The worker uses compact JSON and checks its encoded size,
+including the final newline, before printing: at most 48 KiB, leaving headroom
+inside the existing 64 KiB Docker log limit. Oversized reports fail rather than
+being truncated. Tests cover the 365-bar boundary, rejection of 366 and 700
+bars, and exact encoded-size boundaries without a live download or Docker run.
+
 This command runs the already reviewed and hash-pinned
 `moving_average_execution_timing` strategy, using 5/20 windows and initial cash
 100000. It prints a summary, trade count, actual data dates, parameters, and

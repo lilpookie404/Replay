@@ -1,0 +1,323 @@
+import os
+import subprocess
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from openai import OpenAIError
+
+import web_app
+
+
+class WebAppTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.dict(os.environ, {"OPENAI_API_KEY": "fake-key-for-tests"}, clear=True)
+        )
+        self.load_dotenv = self.enterContext(patch("web_app.load_dotenv"))
+        self.openai = self.enterContext(patch("web_app.OpenAI"))
+        self.request = self.openai.return_value.__enter__.return_value.responses.create
+        self.client = web_app.app.test_client()
+
+    def test_valid_idea_returns_validated_text_without_executing_code(self):
+        text = (
+            "## Brief\nBuy the 5/20 crossover and sell the reverse crossover.\n"
+            "## Explanation\nCompare full 5-day and 20-day SMAs; fill on the next Open.\n"
+            "## Code\n"
+            "```python\nraise RuntimeError('Generated code was executed')\n```"
+        )
+        self.request.return_value = SimpleNamespace(status="completed", output_text=text)
+
+        response = self.client.post("/api/generate", json={"idea": "  Buy the 5/20 SMA crossover.  "})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "text": text,
+            "brief": "Buy the 5/20 crossover and sell the reverse crossover.",
+            "explanation": "Compare full 5-day and 20-day SMAs; fill on the next Open.",
+            "code": "raise RuntimeError('Generated code was executed')",
+        })
+        self.assertEqual(self.request.call_args.kwargs["input"], "Buy the 5/20 SMA crossover.")
+        self.openai.assert_called_once_with(
+            api_key="fake-key-for-tests", max_retries=0, timeout=120.0
+        )
+        self.load_dotenv.assert_called_once_with(Path(web_app.__file__).with_name(".env"))
+
+    def test_unsupported_idea_returns_sections_without_executing_code(self):
+        text = (
+            "## Brief\nBuy when RSI falls below 30.\n"
+            "## Explanation\nSell above RSI 70. The fixed SMA backtest does not support this idea.\n"
+            "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```"
+        )
+        self.request.return_value = SimpleNamespace(status="completed", output_text=text)
+
+        response = self.client.post("/api/generate", json={"idea": "Buy below RSI 30, sell above 70."})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "text": text,
+            "brief": "Buy when RSI falls below 30.",
+            "explanation": "Sell above RSI 70. The fixed SMA backtest does not support this idea.",
+            "code": "raise RuntimeError('Generated code was executed')",
+        })
+
+    def test_wrong_model_classification_does_not_authorize_a_backtest(self):
+        text = (
+            "## Brief\nBuy below RSI 30.\n"
+            "## Explanation\nSell above RSI 70.\n"
+            "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```\n"
+            "## Backtest specification\n```json\n"
+            '{"type":"sma_crossover","fast":5,"slow":20}\n```'
+        )
+        self.request.return_value = SimpleNamespace(status="completed", output_text=text)
+        response = self.client.post("/api/generate", json={"idea": "Buy below RSI 30."})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.get_json()), {"text", "brief", "explanation", "code"})
+        self.assertEqual(response.get_json()["brief"], "Buy below RSI 30.")
+        self.assertEqual(response.get_json()["code"], "raise RuntimeError('Generated code was executed')")
+
+    def test_example_backtest_requires_a_separate_unchecked_choice(self):
+        class Controls(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.by_id = {}
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if "id" in attrs:
+                    self.by_id[attrs["id"]] = attrs
+
+        response = self.client.get("/")
+        page = Controls()
+        page.feed(response.get_data(as_text=True))
+        choice = page.by_id["example-strategy"]
+        self.assertEqual(choice["type"], "checkbox")
+        self.assertEqual(choice["value"], "reviewed_sma_5_20")
+        self.assertNotIn("checked", choice)
+        self.assertIn("disabled", page.by_id["run-example-backtest"])
+        self.assertIn("independent of your generated idea and code", response.get_data(as_text=True))
+        self.assertIn("example-error-dialog", page.by_id)
+        self.assertIn('method="dialog"', response.get_data(as_text=True))
+        self.openai.assert_not_called()
+
+    def test_empty_missing_or_non_text_idea_is_rejected_before_loading_secrets(self):
+        for payload in [{"idea": "  "}, {}, {"idea": None}, {"idea": 12}, [], "idea"]:
+            with self.subTest(payload=payload):
+                response = self.client.post("/api/generate", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("idea", response.get_json()["error"].lower())
+        self.load_dotenv.assert_not_called()
+        self.openai.assert_not_called()
+
+    def test_malformed_or_non_json_body_returns_json_error(self):
+        for body, content_type in [("{", "application/json"), ("idea=Buy", "text/plain")]:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    "/api/generate", data=body, content_type=content_type
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
+        self.openai.assert_not_called()
+
+    def test_missing_key_returns_error_without_calling_openai(self):
+        os.environ["OPENAI_API_KEY"] = "  "
+        response = self.client.post("/api/generate", json={"idea": "Buy a breakout."})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("OPENAI_API_KEY", response.get_json()["error"])
+        self.openai.assert_not_called()
+
+    def test_unreadable_env_returns_clear_error(self):
+        self.load_dotenv.side_effect = OSError("private filesystem details")
+        response = self.client.post("/api/generate", json={"idea": "Buy a breakout."})
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn(".env", response.get_json()["error"])
+        self.assertNotIn("private filesystem details", response.get_data(as_text=True))
+        self.openai.assert_not_called()
+
+    def test_api_failure_does_not_expose_exception_details_or_key(self):
+        self.request.side_effect = OpenAIError("private details: fake-key-for-tests")
+        response = self.client.post("/api/generate", json={"idea": "Buy a breakout."})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("OpenAI", response.get_json()["error"])
+        self.assertNotIn("private details", response.get_data(as_text=True))
+        self.assertNotIn("fake-key-for-tests", response.get_data(as_text=True))
+
+    def test_incomplete_or_empty_response_is_rejected(self):
+        for status, text in [("incomplete", "Partial text"), ("completed", "  "), ("completed", None)]:
+            with self.subTest(status=status, text=text):
+                self.request.return_value = SimpleNamespace(status=status, output_text=text)
+                response = self.client.post("/api/generate", json={"idea": "Buy."})
+                self.assertEqual(response.status_code, 502)
+                self.assertIn("error", response.get_json())
+                self.assertNotIn("text", response.get_json())
+
+    def test_invalid_strategy_response_is_rejected(self):
+        for text in [
+            "Explanation: Buy a breakout.",
+            "```python\nsignals = []\n```",
+            "Explanation: Buy.\n```python\ndef strategy(:\n    pass\n```",
+            "Explanation: Buy.\n```python\nsignals = []\n```\n"
+            "```python\ntrades = []\n```",
+        ]:
+            with self.subTest(text=text):
+                self.request.return_value = SimpleNamespace(status="completed", output_text=text)
+                response = self.client.post("/api/generate", json={"idea": "Buy."})
+                self.assertEqual(response.status_code, 502)
+                self.assertIn("AI response", response.get_json()["error"])
+                self.assertNotIn("text", response.get_json())
+
+
+class ExampleBacktestTests(unittest.TestCase):
+    def setUp(self):
+        self.run_backtest = self.enterContext(patch("backtest.run_backtest"))
+        self.openai = self.enterContext(patch("web_app.OpenAI"))
+        self.load_dotenv = self.enterContext(patch("web_app.load_dotenv"))
+        self.request_strategy = self.enterContext(patch("web_app.request_strategy"))
+        self.client = web_app.app.test_client()
+        self.payload = {
+            "example_strategy": "reviewed_sma_5_20",
+            "ticker": " aapl ",
+            "start_date": "2025-01-01",
+            "end_date": "2025-04-01",
+        }
+
+    def tearDown(self):
+        self.openai.assert_not_called()
+        self.load_dotenv.assert_not_called()
+        self.request_strategy.assert_not_called()
+
+    def test_valid_request_runs_only_the_reviewed_example_and_returns_its_report(self):
+        report = {
+            "ticker": "AAPL", "bars": 60, "trade_count": 2,
+            "parameters": {"fast": 5, "slow": 20, "initial_cash": 100000.0},
+            "summary": {"total_pnl": -630.0},
+            "generated_code_executed": True,
+        }
+        self.run_backtest.return_value = report
+
+        response = self.client.post("/api/backtest-example", json=self.payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "ticker": "AAPL", "bars": 60, "trade_count": 2,
+            "parameters": {"fast": 5, "slow": 20, "initial_cash": 100000.0},
+            "summary": {"total_pnl": -630.0},
+        })
+        self.assertTrue(report["generated_code_executed"])
+        self.run_backtest.assert_called_once_with(" aapl ", "2025-01-01", "2025-04-01")
+
+    def test_missing_malformed_or_non_object_json_is_rejected_without_running(self):
+        for body, content_type in [
+            (None, None), ("{", "application/json"), ("null", "application/json"),
+            ("[]", "application/json"), ('"idea"', "application/json"),
+            ("42", "application/json"), ("true", "application/json"),
+            ("ticker=AAPL", "text/plain"),
+        ]:
+            with self.subTest(body=body):
+                response = self.client.post(
+                    "/api/backtest-example", data=body, content_type=content_type
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIsInstance(response.get_json()["error"], str)
+        self.run_backtest.assert_not_called()
+
+    def test_all_four_fields_are_required(self):
+        for field in self.payload:
+            with self.subTest(field=field):
+                payload = {key: value for key, value in self.payload.items() if key != field}
+                response = self.client.post("/api/backtest-example", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
+        self.run_backtest.assert_not_called()
+
+    def test_wrong_example_choice_is_rejected_without_running(self):
+        for choice in ["sma_crossover", "reviewed_sma_10_20", "reviewed_sma_5_20 ", "", None, 5]:
+            with self.subTest(choice=choice):
+                response = self.client.post(
+                    "/api/backtest-example", json={**self.payload, "example_strategy": choice}
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("example", response.get_json()["error"].lower())
+        self.run_backtest.assert_not_called()
+
+    def test_extra_fields_including_generated_code_and_idea_are_rejected(self):
+        for field, value in [
+            ("code", "raise RuntimeError('Generated code was executed')"),
+            ("idea", "Buy below RSI 30."),
+            ("fast", 10), ("backtest_spec", {"type": "sma_crossover"}),
+        ]:
+            with self.subTest(field=field):
+                response = self.client.post(
+                    "/api/backtest-example", json={**self.payload, field: value}
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
+        self.run_backtest.assert_not_called()
+
+    def test_ticker_and_dates_must_be_nonblank_text(self):
+        for field in ["ticker", "start_date", "end_date"]:
+            for value in [None, "", " \t", 123, True, [], {}]:
+                with self.subTest(field=field, value=value):
+                    response = self.client.post(
+                        "/api/backtest-example", json={**self.payload, field: value}
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("error", response.get_json())
+        self.run_backtest.assert_not_called()
+
+    def test_validation_errors_return_specific_safe_messages(self):
+        for message in [
+            "Enter a single stock ticker.",
+            "Start and end dates must use YYYY-MM-DD.",
+            "Start date must be before end date.",
+            "The 5/20 crossover backtest needs at least 21 daily bars.",
+        ]:
+            with self.subTest(message=message):
+                self.run_backtest.side_effect = ValueError(message)
+                response = self.client.post("/api/backtest-example", json=self.payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": message})
+
+    def test_overlong_example_range_returns_json_400_with_supported_limit(self):
+        message = "The reviewed example supports at most 365 daily bars. Shorten the date range."
+        self.run_backtest.side_effect = ValueError(message)
+        response = self.client.post(
+            "/api/backtest-example", json={**self.payload, "end_date": "2030-01-01"}
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(), {"error": message})
+
+    def test_unknown_validation_error_does_not_leak_details(self):
+        self.run_backtest.side_effect = ValueError("Invalid date at /private/local-secret")
+        response = self.client.post("/api/backtest-example", json=self.payload)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(), {"error": "Invalid backtest inputs."})
+        self.assertNotIn("local-secret", response.get_data(as_text=True))
+
+    def test_download_or_sandbox_failures_return_safe_json_errors(self):
+        for error in [
+            RuntimeError("Download failed at /private/local-secret"),
+            RuntimeError("Sandbox report missing at /private/local-secret"),
+            RuntimeError("Reviewed baseline hash mismatch at /private/local-secret"),
+            FileNotFoundError("Docker unavailable at /private/local-secret"),
+            subprocess.CalledProcessError(1, ["docker", "/private/local-secret"]),
+            subprocess.TimeoutExpired(["docker", "/private/local-secret"], 30),
+        ]:
+            with self.subTest(error=type(error).__name__):
+                self.run_backtest.side_effect = error
+                response = self.client.post("/api/backtest-example", json=self.payload)
+                self.assertEqual(response.status_code, 503)
+                self.assertIsInstance(response.get_json()["error"], str)
+                self.assertNotIn("local-secret", response.get_data(as_text=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

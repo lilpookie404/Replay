@@ -123,10 +123,9 @@ button.addEventListener("click", async () => {
   }
 });
 
-const exampleChoice = document.getElementById("example-strategy");
-const exampleButton = document.getElementById("run-example-backtest");
-const exampleError = document.getElementById("example-error");
-const exampleErrorDialog = document.getElementById("example-error-dialog");
+const runButton = document.getElementById("run-chosen-sma");
+const backtestError = document.getElementById("example-error");
+const backtestErrorDialog = document.getElementById("example-error-dialog");
 const resultsStatus = document.getElementById("results-status");
 const totalReturn = document.getElementById("metric-total-return");
 const finalEquity = document.getElementById("metric-final-equity");
@@ -134,7 +133,7 @@ const winRate = document.getElementById("metric-win-rate");
 const trades = document.getElementById("metric-trades");
 const maxDrawdown = document.getElementById("metric-max-drawdown");
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-const exampleCharts = ["equity", "drawdown"].map((name) => ({
+const charts = ["equity", "drawdown"].map((name) => ({
   name,
   svg: document.getElementById(`${name}-chart`),
   empty: document.getElementById(`${name}-chart-empty`),
@@ -142,7 +141,6 @@ const exampleCharts = ["equity", "drawdown"].map((name) => ({
   dates: document.getElementById(`${name}-chart-dates`),
   label: name === "equity" ? "Equity (USD)" : "Drawdown (%)",
 }));
-let exampleRunning = false;
 
 function orderedCurve(points) {
   if (!Array.isArray(points) || !points.length) throw new Error("Missing chart points.");
@@ -169,7 +167,7 @@ function svgElement(tag, attributes) {
   return node;
 }
 
-function plotCurve(chart, points) {
+function plotCurve(chart, points, label) {
   const values = points.map((point) => point.value);
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
@@ -198,78 +196,74 @@ function plotCurve(chart, points) {
   const format = chart.name === "equity" ? (value) => usd.format(value) : (value) => `${(value * 100).toFixed(2)}%`;
   chart.values.textContent = `${chart.label}: ${format(low)} to ${format(high)}`;
   chart.dates.textContent = `${first.date} to ${last.date}`;
-  chart.svg.setAttribute("aria-label", `Reviewed example ${chart.name}, ${chart.dates.textContent}. ${chart.values.textContent}`);
+  chart.svg.setAttribute("aria-label", `${label} ${chart.name}, ${chart.dates.textContent}. ${chart.values.textContent}`);
   chart.svg.removeAttribute("hidden");
   chart.empty.hidden = true;
 }
 
-function updateExampleButton() {
-  exampleButton.disabled = !exampleChoice.checked || exampleRunning;
-}
-
-function clearExampleResults() {
+function clearResults() {
   for (const field of [totalReturn, finalEquity, winRate, trades]) field.textContent = "—";
   maxDrawdown.textContent = "Unavailable";
-  for (const chart of exampleCharts) {
+  for (const chart of charts) {
     chart.svg.replaceChildren();
     chart.svg.setAttribute("hidden", "");
-    chart.svg.setAttribute("aria-label", `Reviewed example ${chart.name}: no data yet`);
+    chart.svg.setAttribute("aria-label", `Reviewed SMA ${chart.name}: no data yet`);
     chart.empty.hidden = false;
     chart.values.textContent = chart.label;
     chart.dates.textContent = "Trading dates";
   }
 }
 
-function showExampleError(message) {
-  exampleError.textContent = message;
-  if (!exampleErrorDialog.open) exampleErrorDialog.showModal();
+function showBacktestError(message) {
+  backtestError.textContent = message;
+  if (!backtestErrorDialog.open) backtestErrorDialog.showModal();
 }
 
-exampleChoice.addEventListener("change", updateExampleButton);
-updateExampleButton();
-
-exampleButton.addEventListener("click", async () => {
-  if (exampleRunning) return;
-  clearExampleResults();
-  resultsStatus.textContent = "No example run yet";
-  exampleError.textContent = "";
-  if (!exampleChoice.checked) {
-    showExampleError("Choose the reviewed example before running it.");
-    updateExampleButton();
-    return;
-  }
+runButton.addEventListener("click", async () => {
+  if (runButton.disabled) return;
+  clearResults();
+  resultsStatus.textContent = "No simulation run yet";
+  backtestError.textContent = "";
   const ticker = document.getElementById("ticker").value.trim();
   const startDate = document.getElementById("start-date").value.trim();
   const endDate = document.getElementById("end-date").value.trim();
   if (!ticker || !startDate || !endDate) {
-    showExampleError("Enter a ticker and both dates.");
+    showBacktestError("Enter a ticker and both dates.");
     return;
   }
+  const fast = document.getElementById("fast-sma").valueAsNumber;
+  const slow = document.getElementById("slow-sma").valueAsNumber;
+  if (!Number.isInteger(fast) || !Number.isInteger(slow) || fast < 2 || fast >= slow || slow > 100) {
+    showBacktestError("Fast and slow SMA periods must be integers satisfying 2 ≤ fast < slow ≤ 100.");
+    return;
+  }
+  const label = `Reviewed ${fast}/${slow} SMA`;
 
-  resultsStatus.textContent = "Running reviewed example...";
-  exampleRunning = true;
-  updateExampleButton();
-  exampleButton.textContent = "Running example...";
-  exampleButton.setAttribute("aria-busy", "true");
+  resultsStatus.textContent = `Running reviewed ${fast}/${slow} SMA...`;
+  runButton.disabled = true;
+  runButton.textContent = "Running chosen SMA...";
+  runButton.setAttribute("aria-busy", "true");
 
   try {
-    const response = await fetch("/api/backtest-example", {
+    const response = await fetch("/api/backtest-sma", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        example_strategy: "reviewed_sma_5_20", ticker,
-        start_date: startDate, end_date: endDate,
+        ticker, start_date: startDate, end_date: endDate, fast, slow,
       }),
     });
     const report = await response.json();
     if (!response.ok) {
-      showExampleError(typeof report?.error === "string"
+      showBacktestError(typeof report?.error === "string"
         ? report.error
-        : "Could not run the reviewed example. Please try again.");
-      resultsStatus.textContent = "Example run failed";
+        : "Could not run the reviewed SMA simulation. Please try again.");
+      resultsStatus.textContent = "SMA run failed";
       return;
     }
 
+    if (report?.parameters?.fast !== fast || report?.parameters?.slow !== slow) {
+      throw new Error("Returned SMA periods do not match the submitted periods.");
+    }
     const summary = report?.summary;
     const equity = summary?.initial_cash + summary?.total_pnl;
     if (!summary || ![
@@ -279,7 +273,7 @@ exampleButton.addEventListener("click", async () => {
         || (summary.win_rate !== null && (!Number.isFinite(summary.win_rate)
           || summary.win_rate < 0 || summary.win_rate > 1))
         || !Number.isInteger(report.trade_count) || report.trade_count < 0) {
-      throw new Error("Invalid example summary.");
+      throw new Error("Invalid SMA summary.");
     }
 
     const equityPoints = orderedCurve(report.equity_curve);
@@ -300,22 +294,21 @@ exampleButton.addEventListener("click", async () => {
     });
     if (Math.abs(greatestLoss - report.max_drawdown) > 1e-9) throw new Error("Inconsistent maximum drawdown.");
 
-    plotCurve(exampleCharts[0], equityPoints);
-    plotCurve(exampleCharts[1], drawdownPoints);
+    plotCurve(charts[0], equityPoints, label);
+    plotCurve(charts[1], drawdownPoints, label);
     totalReturn.textContent = `${(summary.portfolio_return * 100).toFixed(2)}%`;
     finalEquity.textContent = usd.format(equity);
     winRate.textContent = summary.win_rate === null ? "—" : `${(summary.win_rate * 100).toFixed(2)}%`;
     trades.textContent = String(report.trade_count);
     maxDrawdown.textContent = `${(report.max_drawdown * 100).toFixed(2)}%`;
-    resultsStatus.textContent = `Example complete: ${ticker.toUpperCase()}`;
+    resultsStatus.textContent = `${label} complete: ${ticker.toUpperCase()}`;
   } catch {
-    clearExampleResults();
-    showExampleError("Could not run the reviewed example or read its summary. Please try again.");
-    resultsStatus.textContent = "Example run failed";
+    clearResults();
+    showBacktestError("Could not run the reviewed SMA simulation or read its summary. Please try again.");
+    resultsStatus.textContent = "SMA run failed";
   } finally {
-    exampleRunning = false;
-    exampleButton.textContent = "Run example backtest";
-    exampleButton.removeAttribute("aria-busy");
-    updateExampleButton();
+    runButton.disabled = false;
+    runButton.textContent = "Run chosen SMA";
+    runButton.removeAttribute("aria-busy");
   }
 });

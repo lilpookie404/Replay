@@ -29,7 +29,7 @@
         <h1 id="page-title">Give your idea<br><em>a second look.</em></h1>
       </div>
       <div class="intro-note">
-        <p>Write an idea, inspect the logic,<br>then explore a reviewed example.</p>
+        <p>Write an idea, inspect the logic,<br>then run a reviewed SMA simulation.</p>
         <p class="preview-note">Generate a strategy to inspect its logic.</p>
       </div>
     </section>
@@ -94,23 +94,23 @@
     <section class="backtest-card" aria-labelledby="backtest-title">
       <div class="section-heading">
         <span class="step" aria-hidden="true">03</span>
-        <h2 id="backtest-title">Try the reviewed example.</h2>
-        <span class="tag backtest-tag">Fixed 5/20 SMA · Simulation only</span>
+        <h2 id="backtest-title">Run a reviewed SMA simulation.</h2>
+        <span class="tag backtest-tag">Reviewed SMA · Simulation only</span>
       </div>
-      <label class="example-choice" for="example-strategy">
-        <input id="example-strategy" name="example_strategy" type="checkbox" value="reviewed_sma_5_20" aria-describedby="example-description">
-        <span>I choose the reviewed 5/20 SMA crossover example.</span>
-      </label>
-      <p id="example-description" class="field-hint">The reviewed example buys on the 5/20 SMA upward crossover and sells on the downward crossover. It is independent of your generated idea and code.</p>
+      <p class="field-hint">This reviewed crossover rule buys when the fast SMA crosses above the slow SMA and sells when it crosses below.</p>
       <div class="backtest-fields">
         <div class="field"><label for="ticker">US stock ticker</label><input id="ticker" name="ticker" type="text" placeholder="AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
         <div class="field"><label for="start-date">Start date</label><input id="start-date" name="start_date" type="date"></div>
         <div class="field"><label for="end-date">End date</label><input id="end-date" name="end_date" type="date"></div>
+        <div class="field"><label for="fast-sma">Fast SMA</label><input id="fast-sma" name="fast" type="number" min="2" max="99" step="1" value="5" aria-describedby="chosen-sma-note"></div>
+        <div class="field"><label for="slow-sma">Slow SMA</label><input id="slow-sma" name="slow" type="number" min="3" max="100" step="1" value="20" aria-describedby="chosen-sma-note"></div>
         <div class="field"><span class="field-label" id="cash-label">Starting cash</span><p class="static-value" aria-labelledby="cash-label">$100,000</p></div>
-        <button id="run-example-backtest" class="button button-primary run-button" type="button" aria-describedby="example-run-note" disabled>Run example backtest</button>
       </div>
+      <div class="backtest-actions">
+        <button id="run-chosen-sma" class="button button-primary" type="button" aria-describedby="chosen-sma-note">Run chosen SMA</button>
+      </div>
+      <p id="chosen-sma-note" class="field-hint">Run chosen SMA uses your fast and slow periods: 2 ≤ fast &lt; slow ≤ 100 days. It does not backtest arbitrary generated ideas or execute generated code.</p>
       <p class="field-hint">Start date is included. End date is excluded.</p>
-      <p id="example-run-note" class="field-hint">Choose the reviewed example, enter a ticker and dates, then run the simulation.</p>
     </section>
 
     <dialog id="example-error-dialog" class="example-error-dialog" aria-labelledby="example-error-title">
@@ -119,27 +119,27 @@
       <form method="dialog"><button class="button button-primary" type="submit">Close</button></form>
     </dialog>
 
-    <section class="charts-grid" aria-label="Reviewed 5/20 example charts">
+    <section class="charts-grid" aria-label="Reviewed SMA simulation charts">
       <figure class="chart-card">
-        <figcaption class="panel-heading"><h3>Example equity curve</h3><span class="chart-caption">Reviewed 5/20 SMA</span></figcaption>
+        <figcaption class="panel-heading"><h3>Equity curve</h3><span class="chart-caption">Reviewed SMA simulation</span></figcaption>
         <div class="chart-area">
-          <svg id="equity-chart" class="series-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Reviewed example equity curve: no data yet" hidden></svg>
-          <p id="equity-chart-empty" class="chart-empty">Run the reviewed example to plot daily equity.</p>
+          <svg id="equity-chart" class="series-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Reviewed SMA equity curve: no data yet" hidden></svg>
+          <p id="equity-chart-empty" class="chart-empty">Run a reviewed SMA simulation to plot daily equity.</p>
         </div>
         <div class="chart-footer"><span id="equity-chart-values">Equity (USD)</span><span id="equity-chart-dates">Trading dates</span></div>
       </figure>
       <figure class="chart-card">
-        <figcaption class="panel-heading"><h3>Example drawdown</h3><span class="chart-caption">Reviewed 5/20 SMA</span></figcaption>
+        <figcaption class="panel-heading"><h3>Drawdown</h3><span class="chart-caption">Reviewed SMA simulation</span></figcaption>
         <div class="chart-area">
-          <svg id="drawdown-chart" class="series-chart drawdown-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Reviewed example drawdown curve: no data yet" hidden></svg>
-          <p id="drawdown-chart-empty" class="chart-empty">Run the reviewed example to plot daily drawdown.</p>
+          <svg id="drawdown-chart" class="series-chart drawdown-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Reviewed SMA drawdown curve: no data yet" hidden></svg>
+          <p id="drawdown-chart-empty" class="chart-empty">Run a reviewed SMA simulation to plot daily drawdown.</p>
         </div>
         <div class="chart-footer"><span id="drawdown-chart-values">Drawdown (%)</span><span id="drawdown-chart-dates">Trading dates</span></div>
       </figure>
     </section>
 
     <section class="results-card" aria-labelledby="results-title">
-      <div class="panel-heading"><h2 id="results-title">Reviewed 5/20 example results</h2><span id="results-status" class="tag" role="status">No example run yet</span></div>
+      <div class="panel-heading"><h2 id="results-title">Reviewed SMA simulation results</h2><span id="results-status" class="tag" role="status">No simulation run yet</span></div>
       <dl class="metrics">
         <div><dt>Total return</dt><dd id="metric-total-return">—</dd></div>
         <div><dt>Final equity</dt><dd id="metric-final-equity">—</dd></div>

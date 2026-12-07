@@ -2,3 +2,6 @@
 __pycache__/
 *.py[cod]
 .env
+docs/superpowers/specs/2026-12-03-rule-challenge-lab-design.md
+docs/research/ai_backtesting_github_landscape_2026-12-04.md
+docs/superpowers/plans/2026-12-04-replay-five-stage-roadmap.md

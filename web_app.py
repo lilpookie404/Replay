@@ -86,5 +86,34 @@ def backtest_example():
     return jsonify({key: value for key, value in report.items() if key != "generated_code_executed"})
 
 
+@app.post("/api/backtest-sma")
+def backtest_sma():
+    payload = request.get_json(silent=True)
+    fields = {"ticker", "start_date", "end_date", "fast", "slow"}
+    if not isinstance(payload, dict) or set(payload) != fields:
+        return jsonify(error="Provide only ticker, start_date, end_date, fast, and slow as a JSON object."), 400
+    if any(not isinstance(payload[field], str) or not payload[field].strip()
+           for field in ("ticker", "start_date", "end_date")):
+        return jsonify(error="Ticker, start_date, and end_date must be nonblank text."), 400
+    fast, slow = payload["fast"], payload["slow"]
+    if type(fast) is not int or type(slow) is not int or not 2 <= fast < slow <= 100:
+        return jsonify(error="fast and slow must be integers satisfying 2 <= fast < slow <= 100."), 400
+
+    try:
+        report = backtest.run_backtest(
+            payload["ticker"], payload["start_date"], payload["end_date"], fast=fast, slow=slow
+        )
+    except ValueError as error:
+        message = str(error)
+        safe_errors = SAFE_BACKTEST_INPUT_ERRORS | {
+            f"The {fast}/{slow} crossover backtest needs at least {slow + 1} daily bars."
+        }
+        return jsonify(error=message if message in safe_errors else "Invalid backtest inputs."), 400
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return jsonify(error="SMA backtest is unavailable. Check price-data availability and the local sandbox, then try again."), 503
+
+    return jsonify({key: value for key, value in report.items() if key != "generated_code_executed"})
+
+
 if __name__ == "__main__":
     app.run(host="127.0.0.1", debug=False, load_dotenv=False)

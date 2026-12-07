@@ -79,7 +79,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.get_json()["brief"], "Buy below RSI 30.")
         self.assertEqual(response.get_json()["code"], "raise RuntimeError('Generated code was executed')")
 
-    def test_example_backtest_requires_a_separate_unchecked_choice(self):
+    def test_page_offers_only_the_reviewed_sma_simulation_separate_from_generated_code(self):
         class Controls(HTMLParser):
             def __init__(self):
                 super().__init__()
@@ -93,12 +93,12 @@ class WebAppTests(unittest.TestCase):
         response = self.client.get("/")
         page = Controls()
         page.feed(response.get_data(as_text=True))
-        choice = page.by_id["example-strategy"]
-        self.assertEqual(choice["type"], "checkbox")
-        self.assertEqual(choice["value"], "reviewed_sma_5_20")
-        self.assertNotIn("checked", choice)
-        self.assertIn("disabled", page.by_id["run-example-backtest"])
-        self.assertIn("independent of your generated idea and code", response.get_data(as_text=True))
+        self.assertNotIn("example-strategy", page.by_id)
+        self.assertNotIn("run-example-backtest", page.by_id)
+        self.assertEqual(page.by_id["fast-sma"]["type"], "number")
+        self.assertEqual(page.by_id["slow-sma"]["type"], "number")
+        self.assertNotIn("disabled", page.by_id["run-chosen-sma"])
+        self.assertIn("does not backtest arbitrary generated ideas or execute generated code", response.get_data(as_text=True))
         self.assertIn("example-error-dialog", page.by_id)
         self.assertIn('method="dialog"', response.get_data(as_text=True))
         self.openai.assert_not_called()
@@ -250,7 +250,7 @@ class ExampleBacktestTests(unittest.TestCase):
         for field, value in [
             ("code", "raise RuntimeError('Generated code was executed')"),
             ("idea", "Buy below RSI 30."),
-            ("fast", 10), ("backtest_spec", {"type": "sma_crossover"}),
+            ("fast", 10), ("slow", 30), ("backtest_spec", {"type": "sma_crossover"}),
         ]:
             with self.subTest(field=field):
                 response = self.client.post(
@@ -285,7 +285,7 @@ class ExampleBacktestTests(unittest.TestCase):
                 self.assertEqual(response.get_json(), {"error": message})
 
     def test_overlong_example_range_returns_json_400_with_supported_limit(self):
-        message = "The reviewed example supports at most 365 daily bars. Shorten the date range."
+        message = "Backtests support at most 365 daily bars. Shorten the date range."
         self.run_backtest.side_effect = ValueError(message)
         response = self.client.post(
             "/api/backtest-example", json={**self.payload, "end_date": "2030-01-01"}
@@ -314,6 +314,133 @@ class ExampleBacktestTests(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 self.run_backtest.side_effect = error
                 response = self.client.post("/api/backtest-example", json=self.payload)
+                self.assertEqual(response.status_code, 503)
+                self.assertIsInstance(response.get_json()["error"], str)
+                self.assertNotIn("local-secret", response.get_data(as_text=True))
+
+
+class SMABacktestTests(unittest.TestCase):
+    def setUp(self):
+        self.run_backtest = self.enterContext(patch("backtest.run_backtest"))
+        self.client = web_app.app.test_client()
+        self.payload = {
+            "ticker": " aapl ", "start_date": "2025-01-01", "end_date": "2025-04-01",
+            "fast": 7, "slow": 30,
+        }
+
+    def test_valid_7_30_request_returns_report_without_execution_flag(self):
+        report = {
+            "ticker": "AAPL", "bars": 60, "trade_count": 2,
+            "parameters": {"fast": 7, "slow": 30, "initial_cash": 100000.0},
+            "summary": {"total_pnl": -630.0}, "generated_code_executed": True,
+        }
+        self.run_backtest.return_value = report
+
+        response = self.client.post("/api/backtest-sma", json=self.payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "ticker": "AAPL", "bars": 60, "trade_count": 2,
+            "parameters": {"fast": 7, "slow": 30, "initial_cash": 100000.0},
+            "summary": {"total_pnl": -630.0},
+        })
+        self.assertTrue(report["generated_code_executed"])
+        self.run_backtest.assert_called_once_with(
+            " aapl ", "2025-01-01", "2025-04-01", fast=7, slow=30
+        )
+
+    def test_all_five_fields_are_required(self):
+        for field in self.payload:
+            with self.subTest(field=field):
+                payload = {key: value for key, value in self.payload.items() if key != field}
+                response = self.client.post("/api/backtest-sma", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.get_json()["error"])
+        self.run_backtest.assert_not_called()
+
+    def test_extra_fields_are_rejected(self):
+        for field, value in [
+            ("code", "raise RuntimeError('Must not run')"), ("idea", "Buy a breakout."),
+            ("example_strategy", "reviewed_sma_5_20"), ("initial_cash", 500.0),
+        ]:
+            with self.subTest(field=field):
+                response = self.client.post("/api/backtest-sma", json={**self.payload, field: value})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
+        self.run_backtest.assert_not_called()
+
+    def test_missing_malformed_or_non_object_json_is_rejected(self):
+        for body, content_type in [
+            (None, None), ("{", "application/json"), ("null", "application/json"),
+            ("[]", "application/json"), ('"idea"', "application/json"),
+            ("42", "application/json"), ("true", "application/json"),
+            ("ticker=AAPL", "text/plain"),
+        ]:
+            with self.subTest(body=body):
+                response = self.client.post("/api/backtest-sma", data=body, content_type=content_type)
+                self.assertEqual(response.status_code, 400)
+                self.assertIsInstance(response.get_json()["error"], str)
+        self.run_backtest.assert_not_called()
+
+    def test_invalid_periods_are_rejected_before_running(self):
+        for fast, slow in [
+            (True, 30), (False, 30), (7, True), (7, False),
+            (7.0, 30), (7, 30.0), ("7", 30), (7, "30"),
+            (None, 30), (7, None), ([], 30), (7, {}),
+            (1, 30), (7, 7), (30, 7), (7, 101),
+        ]:
+            with self.subTest(fast=fast, slow=slow):
+                response = self.client.post(
+                    "/api/backtest-sma", json={**self.payload, "fast": fast, "slow": slow}
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("integers", response.get_json()["error"])
+                self.assertIn("2 <= fast < slow <= 100", response.get_json()["error"])
+        self.run_backtest.assert_not_called()
+
+    def test_ticker_and_dates_must_be_nonblank_text(self):
+        for field in ["ticker", "start_date", "end_date"]:
+            for value in [None, "", " \t", 123, True, [], {}]:
+                with self.subTest(field=field, value=value):
+                    response = self.client.post("/api/backtest-sma", json={**self.payload, field: value})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("nonblank text", response.get_json()["error"])
+        self.run_backtest.assert_not_called()
+
+    def test_known_input_errors_including_short_history_return_clear_400(self):
+        for message in [
+            "Enter a single stock ticker.",
+            "Start and end dates must be valid ISO dates (YYYY-MM-DD).",
+            "Start and end dates must use YYYY-MM-DD.",
+            "Start date must be before end date.",
+            "The 7/30 crossover backtest needs at least 31 daily bars.",
+            "Backtests support at most 365 daily bars. Shorten the date range.",
+        ]:
+            with self.subTest(message=message):
+                self.run_backtest.side_effect = ValueError(message)
+                response = self.client.post("/api/backtest-sma", json=self.payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": message})
+
+    def test_unknown_input_error_does_not_expose_exception_text(self):
+        self.run_backtest.side_effect = ValueError("Invalid date at /private/local-secret")
+        response = self.client.post("/api/backtest-sma", json=self.payload)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json(), {"error": "Invalid backtest inputs."})
+
+    def test_download_baseline_and_sandbox_failures_return_safe_503(self):
+        for error in [
+            RuntimeError("Download failed at /private/local-secret"),
+            RuntimeError("Reviewed baseline invalid at /private/local-secret"),
+            RuntimeError("Sandbox report invalid at /private/local-secret"),
+            FileNotFoundError("Docker unavailable at /private/local-secret"),
+            subprocess.CalledProcessError(1, ["docker", "/private/local-secret"]),
+            subprocess.TimeoutExpired(["docker", "/private/local-secret"], 30),
+        ]:
+            with self.subTest(error=type(error).__name__):
+                self.run_backtest.side_effect = error
+                response = self.client.post("/api/backtest-sma", json=self.payload)
                 self.assertEqual(response.status_code, 503)
                 self.assertIsInstance(response.get_json()["error"], str)
                 self.assertNotIn("local-secret", response.get_data(as_text=True))

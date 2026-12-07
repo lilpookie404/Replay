@@ -63,6 +63,7 @@ class BacktestTests(unittest.TestCase):
         result = backtest.run_backtest(" aapl ", "2025-01-01", "2025-03-01")
 
         self.assertEqual(result["ticker"], "AAPL")
+        self.assertEqual(result["parameters"], {"fast": 5, "slow": 20, "initial_cash": 100000.0})
         self.assertEqual(result["baseline_sha256"], "baseline-digest")
         self.assertEqual(result["summary"]["total_pnl"], 20000.0)
         self.assertEqual(result["equity_curve"], chart_data["equity_curve"])
@@ -73,6 +74,49 @@ class BacktestTests(unittest.TestCase):
         self.download.assert_called_once()
         self.env_loader.assert_not_called()
         self.openai.assert_not_called()
+
+    def test_custom_periods_reach_sandbox_with_31_bars_for_slow_30(self):
+        dates = pd.bdate_range("2025-01-02", periods=31)
+        self.download.return_value = pd.DataFrame({"Open": 100.0, "Close": 100.0}, index=dates)
+
+        def execute(case_id, image, inputs):
+            payload = json.loads((inputs / "input.json").read_text())
+            self.assertEqual(payload["parameters"], {"fast": 7, "slow": 30, "initial_cash": 100000.0})
+            self.assertEqual(payload["code"], "raise RuntimeError('Must not run on host')")
+            self.assertEqual(len(payload["dates"]), 31)
+            return {"summary": {"total_pnl": 0.0}}
+
+        self.sandbox.side_effect = execute
+
+        result = backtest.run_backtest("AAPL", "2025-01-01", "2025-03-01", fast=7, slow=30)
+
+        self.assertEqual(result["parameters"], {"fast": 7, "slow": 30, "initial_cash": 100000.0})
+        self.sandbox.assert_called_once()
+
+    def test_invalid_periods_stop_before_download(self):
+        for fast, slow in [
+            (True, 20), (False, 20), (5, True), (5, False),
+            (5.0, 20), (5, 20.0), ("5", 20), (5, "20"),
+            (None, 20), (5, None), (0, 20), (-2, 20),
+            (1, 20), (5, 5), (20, 5), (5, 101),
+        ]:
+            with self.subTest(fast=fast, slow=slow):
+                with self.assertRaisesRegex(ValueError, "integers.*2 <= fast < slow <= 100"):
+                    backtest.run_backtest("AAPL", "2025-01-01", "2025-03-01", fast=fast, slow=slow)
+        self.download.assert_not_called()
+        self.baseline.assert_not_called()
+        self.image.assert_not_called()
+        self.sandbox.assert_not_called()
+
+    def test_slow_30_rejects_30_bars_before_sandbox(self):
+        dates = pd.bdate_range("2025-01-02", periods=30)
+        self.download.return_value = pd.DataFrame({"Open": 100.0, "Close": 100.0}, index=dates)
+
+        with self.assertRaisesRegex(ValueError, "7/30.*at least 31 daily bars"):
+            backtest.run_backtest("AAPL", "2025-01-01", "2025-03-01", fast=7, slow=30)
+
+        self.baseline.assert_not_called()
+        self.sandbox.assert_not_called()
 
     def test_invalid_dates_never_download_or_start_a_backtest(self):
         with self.assertRaises(ValueError):
@@ -103,12 +147,12 @@ class BacktestTests(unittest.TestCase):
         self.sandbox.assert_called_once()
 
     def test_excessive_history_is_rejected_before_baseline_or_docker(self):
-        for bars in [366, 700]:
-            with self.subTest(bars=bars):
+        for bars, fast, slow in [(366, 5, 20), (700, 5, 20), (366, 7, 30)]:
+            with self.subTest(bars=bars, fast=fast, slow=slow):
                 dates = pd.bdate_range("2025-01-02", periods=bars)
                 self.download.return_value = pd.DataFrame({"Open": 100.0, "Close": 100.0}, index=dates)
-                with self.assertRaisesRegex(ValueError, "365"):
-                    backtest.run_backtest("AAPL", "2025-01-01", "2030-01-01")
+                with self.assertRaisesRegex(ValueError, "Backtests support at most 365 daily bars"):
+                    backtest.run_backtest("AAPL", "2025-01-01", "2030-01-01", fast=fast, slow=slow)
         self.baseline.assert_not_called()
         self.image.assert_not_called()
         self.sandbox.assert_not_called()

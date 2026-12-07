@@ -11,14 +11,18 @@ from numeric_eval.backtest import MAX_DAILY_BARS
 from numeric_eval_runner import BASELINE_REVIEW, image_id, load_baseline, run_container
 
 
-HISTORY_LIMIT_ERROR = f"The reviewed example supports at most {MAX_DAILY_BARS} daily bars. Shorten the date range."
+HISTORY_LIMIT_ERROR = f"Backtests support at most {MAX_DAILY_BARS} daily bars. Shorten the date range."
 
 
-def run_backtest(ticker: str, start_date: str, end_date: str) -> dict:
-    """Return the reviewed 5/20 SMA backtest summary; never load an API key."""
+def run_backtest(
+    ticker: str, start_date: str, end_date: str, fast: int = 5, slow: int = 20,
+) -> dict:
+    """Return the reviewed SMA backtest summary; never load an API key."""
+    if type(fast) is not int or type(slow) is not int or not 2 <= fast < slow <= 100:
+        raise ValueError("fast and slow must be integers satisfying 2 <= fast < slow <= 100.")
     prices = download_daily_prices(ticker, start_date, end_date)
-    if len(prices) < 21:
-        raise ValueError("The 5/20 crossover backtest needs at least 21 daily bars.")
+    if len(prices) < slow + 1:
+        raise ValueError(f"The {fast}/{slow} crossover backtest needs at least {slow + 1} daily bars.")
     if len(prices) > MAX_DAILY_BARS:
         raise ValueError(HISTORY_LIMIT_ERROR)
     try:
@@ -36,7 +40,7 @@ def run_backtest(ticker: str, start_date: str, end_date: str) -> dict:
         **strategy,
         "dates": [day.isoformat() for day in prices.index],
         "prices": {column: prices[column].astype(float).tolist() for column in ("Open", "Close")},
-        "parameters": {"fast": 5, "slow": 20, "initial_cash": 100000.0},
+        "parameters": {"fast": fast, "slow": slow, "initial_cash": 100000.0},
     }
     with TemporaryDirectory(prefix="replay-backtest-") as directory:
         inputs = Path(directory).resolve()

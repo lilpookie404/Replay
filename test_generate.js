@@ -11,6 +11,7 @@ function setup(fetch) {
       tagName,
       children: [],
       value: "  Buy a breakout.  ",
+      get valueAsNumber() { return this.value.trim() ? Number(this.value) : NaN; },
       disabled: false,
       hidden: false,
       open: false,
@@ -32,7 +33,8 @@ function setup(fetch) {
   for (const id of [
     "idea", "generate-strategy", "generation-error", "explanation-output", "code-output",
     "explanation-placeholder", "code-note", "brief-status", "brief-idea", "brief-summary",
-    "example-strategy", "run-example-backtest", "ticker", "start-date", "end-date",
+    "ticker", "start-date", "end-date",
+    "run-chosen-sma", "fast-sma", "slow-sma",
     "example-error", "example-error-dialog", "results-status", "metric-total-return",
     "metric-final-equity", "metric-max-drawdown", "metric-win-rate", "metric-trades",
     "equity-chart", "equity-chart-empty", "equity-chart-values", "equity-chart-dates",
@@ -43,14 +45,13 @@ function setup(fetch) {
   elements["generate-strategy"].textContent = "Generate strategy";
   elements["explanation-output"].textContent = "Previous explanation";
   elements["code-output"].textContent = "previous_code = True";
-  elements["example-strategy"].checked = false;
-  elements["example-strategy"].value = "reviewed_sma_5_20";
-  elements["run-example-backtest"].disabled = true;
-  elements["run-example-backtest"].textContent = "Run example backtest";
+  elements["run-chosen-sma"].textContent = "Run chosen SMA";
+  elements["fast-sma"].value = "5";
+  elements["slow-sma"].value = "20";
   elements.ticker.value = " aapl ";
   elements["start-date"].value = "2025-01-01";
   elements["end-date"].value = "2025-04-01";
-  elements["results-status"].textContent = "No example run yet";
+  elements["results-status"].textContent = "No simulation run yet";
   for (const id of ["metric-total-return", "metric-final-equity", "metric-win-rate", "metric-trades"]) {
     elements[id].textContent = "—";
   }
@@ -67,7 +68,9 @@ function setup(fetch) {
   }, fetch });
   const click = elements["generate-strategy"].listeners.click;
   assert.equal(typeof click, "function", "Generate strategy must have a click handler.");
-  return { elements, click, exampleClick: elements["run-example-backtest"].listeners.click };
+  return {
+    elements, click, smaClick: elements["run-chosen-sma"].listeners.click,
+  };
 }
 
 test("generation sends JSON, prevents duplicate requests, and renders results as text", async () => {
@@ -224,38 +227,26 @@ test("success followed by failure restores the initial placeholder and note", as
   assert.equal(elements["generate-strategy"].disabled, false);
 });
 
-test("generation never selects or starts the separate reviewed example", async () => {
-  for (const checked of [false, true]) {
-    for (const backtest_spec of [{ type: "sma_crossover", fast: 5, slow: 20 }, { type: "unsupported" }]) {
-      const requests = [];
-      const { elements, click } = setup(async (url) => {
-        requests.push(url);
-        return { ok: true, json: async () => ({
-          brief: "Buy below RSI 30.", explanation: "Sell above RSI 70.",
-          code: "raise RuntimeError('Display only')", backtest_spec,
-        }) };
-      });
-      elements["example-strategy"].checked = checked;
-      elements["example-strategy"].listeners.change();
-      await click();
-      assert.equal(elements["example-strategy"].checked, checked);
-      assert.equal(elements["run-example-backtest"].disabled, !checked);
-      assert.deepEqual(requests, ["/api/generate"]);
-    }
+test("generation never starts the separate SMA simulation", async () => {
+  for (const backtest_spec of [{ type: "sma_crossover", fast: 5, slow: 20 }, { type: "unsupported" }]) {
+    const requests = [];
+    const { elements, click } = setup(async (url) => {
+      requests.push(url);
+      return { ok: true, json: async () => ({
+        brief: "Buy below RSI 30.", explanation: "Sell above RSI 70.",
+        code: "raise RuntimeError('Display only')", backtest_spec,
+      }) };
+    });
+    await click();
+    assert.equal(elements["run-chosen-sma"].disabled, false);
+    assert.deepEqual(requests, ["/api/generate"]);
   }
 });
 
-function exampleSetup(fetch) {
-  const ui = setup(fetch);
-  assert.equal(typeof ui.exampleClick, "function", "The reviewed example needs a click handler.");
-  ui.elements["example-strategy"].checked = true;
-  ui.elements["example-strategy"].listeners.change();
-  return ui;
-}
-
-function exampleReport() {
+function smaReport(fast = 5, slow = 20) {
   return {
     ticker: "AAPL", trade_count: 8,
+    parameters: { fast, slow, initial_cash: 100000 },
     summary: { initial_cash: 100000, total_pnl: 12567, portfolio_return: 0.12567, win_rate: 0.625 },
     equity_curve: [
       { date: "2025-01-07", value: 112567 }, { date: "2025-01-02", value: 100000 },
@@ -282,106 +273,84 @@ function assertEmptyResults(elements) {
   }
 }
 
-test("example starts unchecked and cannot run until explicitly chosen", async () => {
-  const { elements, exampleClick } = setup(() => assert.fail("An unchecked example must not run."));
-  assert.equal(elements["example-strategy"].checked, false);
-  assert.equal(elements["run-example-backtest"].disabled, true);
-  assert.equal(typeof exampleClick, "function");
-  await exampleClick();
-  assert.match(elements["example-error"].textContent, /choose.*example/i);
-  assert.equal(elements["example-error-dialog"].open, true);
-  elements["example-strategy"].checked = true;
-  elements["example-strategy"].listeners.change();
-  assert.equal(elements["run-example-backtest"].disabled, false);
-  elements["example-strategy"].checked = false;
-  elements["example-strategy"].listeners.change();
-  assert.equal(elements["run-example-backtest"].disabled, true);
-});
-
-test("example requires a ticker and both dates before making a request", async () => {
+test("SMA requires a ticker and both dates before making a request", async () => {
   for (const field of ["ticker", "start-date", "end-date"]) {
-    const { elements, exampleClick } = exampleSetup(() => assert.fail("Missing inputs must not run."));
+    const { elements, smaClick } = setup(() => assert.fail("Missing inputs must not run."));
     elements[field].value = "   ";
-    await exampleClick();
+    await smaClick();
     assert.match(elements["example-error"].textContent, /ticker.*dates/i);
     assert.equal(elements["example-error-dialog"].open, true);
-    assert.equal(elements["run-example-backtest"].disabled, false);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
   }
 });
 
 test("missing inputs after success clear the previous charts, metrics, and status without another request", async () => {
   for (const field of ["ticker", "start-date", "end-date"]) {
     let requests = 0;
-    const { elements, exampleClick } = exampleSetup(async () => {
+    const { elements, smaClick } = setup(async () => {
       requests += 1;
-      return { ok: true, json: async () => exampleReport() };
+      return { ok: true, json: async () => smaReport() };
     });
-    await exampleClick();
+    await smaClick();
     plottedPoints(elements["equity-chart"]);
     plottedPoints(elements["drawdown-chart"]);
-    assert.match(elements["results-status"].textContent, /example complete/i);
+    assert.match(elements["results-status"].textContent, /SMA complete/i);
 
     elements[field].value = "   ";
-    await exampleClick();
+    await smaClick();
 
     assertEmptyResults(elements);
-    assert.equal(elements["results-status"].textContent, "No example run yet");
+    assert.equal(elements["results-status"].textContent, "No simulation run yet");
     assert.match(elements["example-error"].textContent, /ticker.*dates/i);
     assert.equal(elements["example-error-dialog"].open, true);
     assert.equal(requests, 1);
-    assert.equal(elements["run-example-backtest"].disabled, false);
-    assert.equal(elements["example-strategy"].checked, true);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
     assert.equal(elements["explanation-output"].textContent, "Previous explanation");
     assert.equal(elements["code-output"].textContent, "previous_code = True");
   }
 });
 
-test("example sends only its four fields, clears results, and prevents duplicate requests", async () => {
+test("SMA sends only its five fields, clears results, and prevents duplicate requests", async () => {
   let finish;
   const requests = [];
-  const { elements, exampleClick } = exampleSetup((url, options) => {
+  const { elements, smaClick } = setup((url, options) => {
     requests.push({ url, options });
     return new Promise((resolve) => { finish = resolve; });
   });
   elements["metric-total-return"].textContent = "Old return";
   elements["metric-final-equity"].textContent = "Old equity";
-  const pending = exampleClick();
-  const button = elements["run-example-backtest"];
+  const pending = smaClick();
+  const button = elements["run-chosen-sma"];
   assertEmptyResults(elements);
   assert.equal(button.disabled, true);
-  assert.equal(button.textContent, "Running example...");
+  assert.equal(button.textContent, "Running chosen SMA...");
   assert.equal(button.attributes["aria-busy"], "true");
   assert.match(elements["results-status"].textContent, /running/i);
-  await exampleClick();
-  elements["example-strategy"].checked = false;
-  elements["example-strategy"].listeners.change();
-  elements["example-strategy"].checked = true;
-  elements["example-strategy"].listeners.change();
-  assert.equal(button.disabled, true);
-  await exampleClick();
+  await smaClick();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, "/api/backtest-example");
+  assert.equal(requests[0].url, "/api/backtest-sma");
   assert.equal(requests[0].options.method, "POST");
   assert.equal(requests[0].options.headers["Content-Type"], "application/json");
   assert.deepEqual(JSON.parse(requests[0].options.body), {
-    example_strategy: "reviewed_sma_5_20", ticker: "aapl",
-    start_date: "2025-01-01", end_date: "2025-04-01",
+    ticker: "aapl", start_date: "2025-01-01", end_date: "2025-04-01", fast: 5, slow: 20,
   });
-  finish({ ok: true, json: async () => exampleReport() });
+  elements["fast-sma"].value = "7";
+  elements["slow-sma"].value = "30";
+  finish({ ok: true, json: async () => smaReport() });
   await pending;
+  assert.match(elements["results-status"].textContent, /5\/20.*complete/i);
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, "Run example backtest");
+  assert.equal(button.textContent, "Run chosen SMA");
   assert.equal(button.attributes["aria-busy"], undefined);
   assert.equal(elements["explanation-output"].textContent, "Previous explanation");
   assert.equal(elements["code-output"].textContent, "previous_code = True");
-  assert.equal(elements["example-strategy"].checked, true);
 });
 
-test("example formats its summary and top-level maximum drawdown", async () => {
-  const report = exampleReport();
+test("SMA formats its summary and top-level maximum drawdown", async () => {
+  const report = smaReport();
   report.summary.max_drawdown = -0.2;
-  const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-  await exampleClick();
+  const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+  await smaClick();
   assert.equal(elements["metric-total-return"].textContent, "12.57%");
   assert.equal(elements["metric-final-equity"].textContent, "$112,567.00");
   assert.equal(elements["metric-win-rate"].textContent, "62.50%");
@@ -393,13 +362,14 @@ test("example formats its summary and top-level maximum drawdown", async () => {
 test("a null win rate shows a dash while zero return and trades remain numeric", async () => {
   const report = {
     trade_count: 0,
+    parameters: { fast: 5, slow: 20, initial_cash: 100000 },
     summary: { initial_cash: 100000, total_pnl: 0, portfolio_return: 0, win_rate: null },
     equity_curve: [{ date: "2025-01-02", value: 100000 }, { date: "2025-01-03", value: 100000 }],
     drawdown_curve: [{ date: "2025-01-02", value: 0 }, { date: "2025-01-03", value: 0 }],
     max_drawdown: 0,
   };
-  const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-  await exampleClick();
+  const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+  await smaClick();
   assert.equal(elements["metric-total-return"].textContent, "0.00%");
   assert.equal(elements["metric-final-equity"].textContent, "$100,000.00");
   assert.equal(elements["metric-win-rate"].textContent, "—");
@@ -415,85 +385,71 @@ test("a null win rate shows a dash while zero return and trades remain numeric",
 test("losses retain their sign and a zero win rate is displayed as a percentage", async () => {
   const report = {
     trade_count: 1,
+    parameters: { fast: 5, slow: 20, initial_cash: 100000 },
     summary: { initial_cash: 100000, total_pnl: -630, portfolio_return: -0.0063, win_rate: 0 },
     equity_curve: [{ date: "2025-01-02", value: 100000 }, { date: "2025-01-03", value: 99370 }],
     drawdown_curve: [{ date: "2025-01-02", value: 0 }, { date: "2025-01-03", value: -0.0063 }],
     max_drawdown: 0.0063,
   };
-  const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-  await exampleClick();
+  const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+  await smaClick();
   assert.equal(elements["metric-total-return"].textContent, "-0.63%");
   assert.equal(elements["metric-final-equity"].textContent, "$99,370.00");
   assert.equal(elements["metric-win-rate"].textContent, "0.00%");
   assert.equal(elements["metric-max-drawdown"].textContent, "0.63%");
 });
 
-test("example API failure after success leaves results empty and renders the safe error as text", async () => {
+test("SMA API failure after success leaves results empty and renders the safe error as text", async () => {
   let attempt = 0;
-  const { elements, exampleClick } = exampleSetup(async () => {
+  const { elements, smaClick } = setup(async () => {
     attempt += 1;
     return attempt === 1
-      ? { ok: true, json: async () => exampleReport() }
-      : { ok: false, json: async () => ({ error: "Reviewed example unavailable. <Check sandbox>" }) };
+      ? { ok: true, json: async () => smaReport() }
+      : { ok: false, json: async () => ({ error: "SMA simulation unavailable. <Check sandbox>" }) };
   });
-  await exampleClick();
+  await smaClick();
   assert.equal(elements["metric-final-equity"].textContent, "$112,567.00");
-  await exampleClick();
+  await smaClick();
   assertEmptyResults(elements);
-  assert.equal(elements["example-error"].textContent, "Reviewed example unavailable. <Check sandbox>");
+  assert.equal(elements["example-error"].textContent, "SMA simulation unavailable. <Check sandbox>");
   assert.equal(elements["example-error-dialog"].open, true);
   assert.match(elements["results-status"].textContent, /failed/i);
-  assert.equal(elements["run-example-backtest"].disabled, false);
+  assert.equal(elements["run-chosen-sma"].disabled, false);
   assert.equal(elements["explanation-output"].textContent, "Previous explanation");
   assert.equal(elements["code-output"].textContent, "previous_code = True");
 });
 
-test("example connection failure after success clears results and permits a retry", async () => {
+test("SMA connection failure after success clears results and permits a retry", async () => {
   let attempt = 0;
-  const { elements, exampleClick } = exampleSetup(async () => {
+  const { elements, smaClick } = setup(async () => {
     attempt += 1;
     if (attempt === 2) throw new Error("Connection refused");
-    return { ok: true, json: async () => exampleReport() };
+    return { ok: true, json: async () => smaReport() };
   });
-  await exampleClick();
-  await exampleClick();
+  await smaClick();
+  await smaClick();
   assertEmptyResults(elements);
   assert.match(elements["example-error"].textContent, /could not run/i);
   assert.equal(elements["example-error-dialog"].open, true);
-  assert.equal(elements["run-example-backtest"].disabled, false);
-  await exampleClick();
+  assert.equal(elements["run-chosen-sma"].disabled, false);
+  await smaClick();
   assert.equal(elements["example-error"].textContent, "");
   assert.equal(elements["metric-final-equity"].textContent, "$112,567.00");
 });
 
-test("completion restores the button only if the example is still selected", async () => {
-  for (const ok of [true, false]) {
-    let finish;
-    const { elements, exampleClick } = exampleSetup(() => new Promise((resolve) => { finish = resolve; }));
-    const pending = exampleClick();
-    elements["example-strategy"].checked = false;
-    elements["example-strategy"].listeners.change();
-    finish({ ok, json: async () => ok ? exampleReport() : { error: "Unavailable." } });
-    await pending;
-    assert.equal(elements["example-strategy"].checked, false);
-    assert.equal(elements["run-example-backtest"].disabled, true);
-    assert.equal(elements["run-example-backtest"].textContent, "Run example backtest");
-  }
-});
-
-test("malformed example responses cannot display partial or fabricated summary values", async () => {
-  for (const report of [undefined, null, {}, { trade_count: 1, summary: {} }, {
-    trade_count: 1,
+test("malformed SMA responses cannot display partial or fabricated summary values", async () => {
+  for (const report of [undefined, null, {}, { ...smaReport(), summary: {} }, {
+    ...smaReport(),
     summary: { initial_cash: 100000, total_pnl: "100", portfolio_return: 0.1, win_rate: 0.5 },
   }]) {
-    const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => {
+    const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => {
       if (report === undefined) throw new SyntaxError("Invalid JSON");
       return report;
     } }));
-    await exampleClick();
+    await smaClick();
     assertEmptyResults(elements);
     assert.match(elements["example-error"].textContent, /could not run/i);
-    assert.equal(elements["run-example-backtest"].disabled, false);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
   }
 });
 
@@ -505,9 +461,9 @@ function plottedPoints(svg) {
 }
 
 test("equity and drawdown plots sort dated points and describe their ranges", async () => {
-  const report = exampleReport();
-  const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-  await exampleClick();
+  const report = smaReport();
+  const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+  await smaClick();
   const equity = plottedPoints(elements["equity-chart"]);
   const drawdown = plottedPoints(elements["drawdown-chart"]);
   assert.equal(equity.length, 4);
@@ -534,15 +490,15 @@ test("equity and drawdown plots sort dated points and describe their ranges", as
 test("a successful plot clears immediately on rerun and stays empty after failure", async () => {
   let attempt = 0;
   let finish;
-  const { elements, exampleClick } = exampleSetup(() => {
+  const { elements, smaClick } = setup(() => {
     attempt += 1;
     return attempt === 1
-      ? Promise.resolve({ ok: true, json: async () => exampleReport() })
+      ? Promise.resolve({ ok: true, json: async () => smaReport() })
       : new Promise((resolve) => { finish = resolve; });
   });
-  await exampleClick();
+  await smaClick();
   plottedPoints(elements["equity-chart"]);
-  const pending = exampleClick();
+  const pending = smaClick();
   assertEmptyResults(elements);
   finish({ ok: false, json: async () => ({ error: "Price data unavailable." }) });
   await pending;
@@ -552,6 +508,7 @@ test("a successful plot clears immediately on rerun and stays empty after failur
 
 test("malformed chart data leaves both charts and all summary values empty", async () => {
   const corruptions = [
+    (report) => { report.parameters.fast = 7; },
     (report) => { delete report.equity_curve; },
     (report) => { report.equity_curve = []; },
     (report) => { report.drawdown_curve = null; },
@@ -570,23 +527,23 @@ test("malformed chart data leaves both charts and all summary values empty", asy
     (report) => { report.max_drawdown = 0.1; },
   ];
   for (const corrupt of corruptions) {
-    const report = exampleReport();
+    const report = smaReport();
     corrupt(report);
-    const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-    await exampleClick();
+    const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+    await smaClick();
     assertEmptyResults(elements);
     assert.match(elements["example-error"].textContent, /could not run/i);
-    assert.equal(elements["run-example-backtest"].disabled, false);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
   }
 });
 
 test("a single dated point remains visible without invalid SVG coordinates", async () => {
-  const report = exampleReport();
+  const report = smaReport();
   report.equity_curve = [{ date: "2025-01-02", value: 100000 }];
   report.drawdown_curve = [{ date: "2025-01-02", value: 0 }];
   report.max_drawdown = 0;
-  const { elements, exampleClick } = exampleSetup(async () => ({ ok: true, json: async () => report }));
-  await exampleClick();
+  const { elements, smaClick } = setup(async () => ({ ok: true, json: async () => report }));
+  await smaClick();
   for (const name of ["equity", "drawdown"]) {
     const svg = elements[`${name}-chart`];
     assert.equal(plottedPoints(svg).length, 1);
@@ -595,19 +552,96 @@ test("a single dated point remains visible without invalid SVG coordinates", asy
   }
 });
 
-test("generating another idea cannot replace or clear reviewed-example charts", async () => {
+test("generating another idea cannot replace or clear SMA simulation charts", async () => {
   const requests = [];
-  const { elements, exampleClick, click } = exampleSetup(async (url) => {
+  const { elements, smaClick, click } = setup(async (url) => {
     requests.push(url);
-    return { ok: true, json: async () => url === "/api/backtest-example" ? exampleReport() : ({
+    return { ok: true, json: async () => url === "/api/backtest-sma" ? smaReport() : ({
       brief: "Buy below RSI 30.", explanation: "Sell above RSI 70.", code: "signals = []",
       equity_curve: [], drawdown_curve: [], max_drawdown: 1,
     }) };
   });
-  await exampleClick();
+  await smaClick();
   const before = plottedPoints(elements["equity-chart"]);
   await click();
   assert.deepEqual(plottedPoints(elements["equity-chart"]), before);
   assert.equal(elements["metric-max-drawdown"].textContent, "25.00%");
-  assert.deepEqual(requests, ["/api/backtest-example", "/api/generate"]);
+  assert.deepEqual(requests, ["/api/backtest-sma", "/api/generate"]);
+});
+
+test("chosen SMA sends exactly five fields for 7/30 and labels its reviewed results", async () => {
+  const requests = [];
+  const { elements, smaClick } = setup(async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, json: async () => smaReport(7, 30) };
+  });
+  assert.equal(typeof smaClick, "function", "Run chosen SMA needs a click handler.");
+  elements["fast-sma"].value = "7";
+  elements["slow-sma"].value = "30";
+  await smaClick();
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/backtest-sma");
+  assert.equal(requests[0].options.method, "POST");
+  assert.equal(requests[0].options.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(requests[0].options.body), {
+    ticker: "aapl", start_date: "2025-01-01", end_date: "2025-04-01", fast: 7, slow: 30,
+  });
+  assert.match(elements["results-status"].textContent, /7\/30.*complete.*AAPL/i);
+  assert.equal(elements["metric-final-equity"].textContent, "$112,567.00");
+  assert.equal(elements["metric-max-drawdown"].textContent, "25.00%");
+  for (const name of ["equity", "drawdown"]) {
+    plottedPoints(elements[`${name}-chart`]);
+    assert.match(elements[`${name}-chart`].attributes["aria-label"], /7\/30/);
+  }
+  assert.equal(elements["run-chosen-sma"].disabled, false);
+  assert.equal(elements["run-chosen-sma"].textContent, "Run chosen SMA");
+  assert.equal(elements["explanation-output"].textContent, "Previous explanation");
+  assert.equal(elements["code-output"].textContent, "previous_code = True");
+});
+
+test("invalid chosen SMA periods clear stale results without making a request", async () => {
+  for (const [fast, slow] of [
+    ["", "30"], ["7", ""], ["abc", "30"], ["7.5", "30"], ["7", "30.5"],
+    ["1", "30"], ["0", "30"], ["-2", "30"], ["7", "7"], ["30", "7"], ["7", "101"],
+  ]) {
+    const { elements, smaClick } = setup(() => assert.fail("Invalid periods must not run."));
+    assert.equal(typeof smaClick, "function");
+    elements["fast-sma"].value = fast;
+    elements["slow-sma"].value = slow;
+    elements["metric-final-equity"].textContent = "Old equity";
+    await smaClick();
+    assertEmptyResults(elements);
+    assert.match(elements["example-error"].textContent, /integers.*2.*fast.*slow.*100/i);
+    assert.equal(elements["example-error-dialog"].open, true);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
+  }
+});
+
+test("chosen SMA rejects missing or mismatched returned periods and clears previous results", async () => {
+  for (const parameters of [
+    undefined, null, { fast: 5, slow: 20 }, { fast: 5, slow: 30 }, { fast: 7, slow: 20 },
+    { fast: "7", slow: 30 }, { fast: 7, slow: "30" }, { fast: 7 }, { slow: 30 },
+  ]) {
+    let attempt = 0;
+    const { elements, smaClick } = setup(async () => ({
+      ok: true,
+      json: async () => ++attempt === 1
+        ? smaReport(7, 30)
+        : { ...smaReport(7, 30), parameters },
+    }));
+    elements["fast-sma"].value = "7";
+    elements["slow-sma"].value = "30";
+    await smaClick();
+    plottedPoints(elements["equity-chart"]);
+    await smaClick();
+
+    assertEmptyResults(elements);
+    assert.match(elements["results-status"].textContent, /failed/i);
+    assert.equal(elements["example-error-dialog"].open, true);
+    assert.match(elements["example-error"].textContent, /could not run/i);
+    assert.equal(elements["run-chosen-sma"].disabled, false);
+    assert.equal(elements["explanation-output"].textContent, "Previous explanation");
+    assert.equal(elements["code-output"].textContent, "previous_code = True");
+  }
 });

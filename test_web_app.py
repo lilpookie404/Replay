@@ -11,6 +11,13 @@ from openai import OpenAIError
 import web_app
 
 
+DECIDE_CODE = (
+    "def decide(history, position, entry_price):\n"
+    "    return 'hold'\n"
+    "raise RuntimeError('Generated code was executed')"
+)
+
+
 class WebAppTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(
@@ -26,7 +33,7 @@ class WebAppTests(unittest.TestCase):
             "## Brief\nBuy the 5/20 crossover and sell the reverse crossover.\n"
             "## Explanation\nCompare full 5-day and 20-day SMAs; fill on the next Open.\n"
             "## Code\n"
-            "```python\nraise RuntimeError('Generated code was executed')\n```"
+            f"```python\n{DECIDE_CODE}\n```"
         )
         self.request.return_value = SimpleNamespace(status="completed", output_text=text)
 
@@ -37,7 +44,7 @@ class WebAppTests(unittest.TestCase):
             "text": text,
             "brief": "Buy the 5/20 crossover and sell the reverse crossover.",
             "explanation": "Compare full 5-day and 20-day SMAs; fill on the next Open.",
-            "code": "raise RuntimeError('Generated code was executed')",
+            "code": DECIDE_CODE,
         })
         self.assertEqual(self.request.call_args.kwargs["input"], "Buy the 5/20 SMA crossover.")
         self.openai.assert_called_once_with(
@@ -49,7 +56,7 @@ class WebAppTests(unittest.TestCase):
         text = (
             "## Brief\nBuy when RSI falls below 30.\n"
             "## Explanation\nSell above RSI 70. The fixed SMA backtest does not support this idea.\n"
-            "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```"
+            f"## Code\n```python\n{DECIDE_CODE}\n```"
         )
         self.request.return_value = SimpleNamespace(status="completed", output_text=text)
 
@@ -60,14 +67,14 @@ class WebAppTests(unittest.TestCase):
             "text": text,
             "brief": "Buy when RSI falls below 30.",
             "explanation": "Sell above RSI 70. The fixed SMA backtest does not support this idea.",
-            "code": "raise RuntimeError('Generated code was executed')",
+            "code": DECIDE_CODE,
         })
 
     def test_wrong_model_classification_does_not_authorize_a_backtest(self):
         text = (
             "## Brief\nBuy below RSI 30.\n"
             "## Explanation\nSell above RSI 70.\n"
-            "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```\n"
+            f"## Code\n```python\n{DECIDE_CODE}\n```\n"
             "## Backtest specification\n```json\n"
             '{"type":"sma_crossover","fast":5,"slow":20}\n```'
         )
@@ -77,7 +84,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.get_json()), {"text", "brief", "explanation", "code"})
         self.assertEqual(response.get_json()["brief"], "Buy below RSI 30.")
-        self.assertEqual(response.get_json()["code"], "raise RuntimeError('Generated code was executed')")
+        self.assertEqual(response.get_json()["code"], DECIDE_CODE)
 
     def test_page_offers_only_the_reviewed_sma_simulation_separate_from_generated_code(self):
         class Controls(HTMLParser):

@@ -1,8 +1,12 @@
 import json
+import subprocess
 import unittest
 from copy import deepcopy
 from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
 
+import rule_challenge
 from rule_challenge import prepare_challenge_input
 
 
@@ -202,6 +206,97 @@ class ChallengeInputTests(unittest.TestCase):
         self.case["bars"][-1]["Close"] = float("nan")
         with self.assertRaisesRegex(ValueError, "price"):
             prepare_challenge_input(self.case)
+
+    def test_runner_stages_only_prepared_input_code_and_worker(self):
+        staged = []
+        code = "raise RuntimeError('Never execute this on the host')"
+        self.case["expected_action"] = "hold"
+
+        def execute(image, inputs):
+            staged.append(inputs)
+            self.assertEqual(image, "sha256:test")
+            self.assertEqual({path.name for path in inputs.iterdir()}, {"input.json", "rule.py", "check.py"})
+            self.assertEqual(json.loads((inputs / "input.json").read_text()), {
+                "history": self.case["bars"][:2], "position": "cash", "entry_price": None,
+            })
+            self.assertEqual((inputs / "rule.py").read_text(), code)
+            self.assertEqual((inputs / "check.py").read_bytes(), Path("numeric_eval/rule_check.py").read_bytes())
+            self.assertTrue(all(path.stat().st_mode & 0o777 == 0o444 for path in inputs.iterdir()))
+            return "buy"
+
+        with patch("rule_challenge.image_id", return_value="sha256:test"):
+            with patch("rule_challenge._run_rule_container", side_effect=execute):
+                self.assertEqual(rule_challenge.run_challenge(code, self.case), "buy")
+        self.assertFalse(staged[0].exists())
+
+    def test_runner_rejects_invalid_inputs_before_docker(self):
+        with patch("rule_challenge.image_id") as image:
+            with patch("rule_challenge._run_rule_container") as sandbox:
+                with self.assertRaises(ValueError):
+                    rule_challenge.run_challenge("def decide(:", {**self.case, "expected_action": "sell"})
+                for code in [None, "", " \t", 123, "x" * (64 * 1024 + 1), "€" * (64 * 1024 // 3 + 1)]:
+                    with self.subTest(code_type=type(code).__name__):
+                        with self.assertRaisesRegex(ValueError, "code"):
+                            rule_challenge.run_challenge(code, self.case)
+                image.assert_not_called()
+                sandbox.assert_not_called()
+
+    def test_runner_rejects_impossible_actions_against_original_position(self):
+        for action, position, entry_price in [("sell", "cash", None), ("buy", "long", 100.0)]:
+            with self.subTest(action=action, position=position):
+                case = {**self.case, "position": position, "entry_price": entry_price,
+                        "expected_action": "hold"}
+                with patch("rule_challenge.image_id", return_value="sha256:test"):
+                    with patch("rule_challenge._run_rule_container", return_value=action):
+                        with self.assertRaisesRegex(RuntimeError, "starting position"):
+                            rule_challenge.run_challenge("raise RuntimeError('Never run on host')", case)
+
+    def test_missing_docker_fails_without_host_execution(self):
+        with patch("rule_challenge.image_id", side_effect=FileNotFoundError("Docker unavailable")):
+            with patch("rule_challenge._run_rule_container") as sandbox:
+                with self.assertRaises(FileNotFoundError):
+                    rule_challenge.run_challenge("raise RuntimeError('Never run on host')", self.case)
+                sandbox.assert_not_called()
+
+    def test_runner_rejects_missing_or_invalid_action_exit_codes_and_cleans_up(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="")
+        for status in ["", "0", "1", "137", "10\njunk"]:
+            with self.subTest(status=status):
+                outputs = [completed, subprocess.CompletedProcess([], 0, stdout=status),
+                           subprocess.CompletedProcess([], 0, stdout=b""), completed]
+                with patch("rule_challenge.subprocess.run", side_effect=outputs) as command:
+                    with self.assertRaisesRegex(RuntimeError, "failed"):
+                        rule_challenge._run_rule_container("sha256:test", Path("/tmp/inputs"))
+                    self.assertEqual(command.call_args.args[0][:3], ["docker", "rm", "--force"])
+                    self.assertTrue(all(call.args[0][0] == "docker" for call in command.call_args_list))
+
+    def test_output_cannot_replace_an_action_even_with_a_valid_exit_code(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="")
+        for output in [b"extra", b" \n", b"\xff", b'{"action":"buy"}\n']:
+            with self.subTest(output=output):
+                outputs = [completed, subprocess.CompletedProcess([], 0, stdout="10\n"),
+                           subprocess.CompletedProcess([], 0, stdout=output), completed]
+                with patch("rule_challenge.subprocess.run", side_effect=outputs):
+                    with self.assertRaisesRegex(RuntimeError, "extra output"):
+                        rule_challenge._run_rule_container("sha256:test", Path("/tmp/inputs"))
+
+    def test_timeout_cleans_up_without_host_execution(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="")
+        timeout = subprocess.TimeoutExpired(["docker", "wait"], 30)
+        with patch("rule_challenge.subprocess.run", side_effect=[completed, timeout, completed]) as command:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                rule_challenge._run_rule_container("sha256:test", Path("/tmp/inputs"))
+            self.assertEqual(command.call_args.args[0][:3], ["docker", "rm", "--force"])
+            self.assertTrue(all(call.args[0][0] == "docker" for call in command.call_args_list))
+
+    def test_cleanup_failure_is_not_accepted_as_success(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="")
+        failure = subprocess.CalledProcessError(1, ["docker", "rm"])
+        outputs = [completed, subprocess.CompletedProcess([], 0, stdout="10\n"),
+                   subprocess.CompletedProcess([], 0, stdout=b""), failure]
+        with patch("rule_challenge.subprocess.run", side_effect=outputs):
+            with self.assertRaises(subprocess.CalledProcessError):
+                rule_challenge._run_rule_container("sha256:test", Path("/tmp/inputs"))
 
 
 if __name__ == "__main__":

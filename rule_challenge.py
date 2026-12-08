@@ -1,12 +1,19 @@
-"""Validate one synthetic rule case and prepare answer-free decision input."""
+"""Validate synthetic cases and run rules with answer-free input in Docker."""
 
 import json
 import math
+import subprocess
+import uuid
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from numeric_eval_runner import container_command, image_id
 
 
 MAX_CASE_BARS = 365
 MAX_CASE_BYTES = 64 * 1024
+MAX_RULE_BYTES = 64 * 1024
 
 
 def _validate_price(value, field):
@@ -83,3 +90,51 @@ def prepare_challenge_input(case: dict) -> dict:
         "position": position,
         "entry_price": entry_price,
     }
+
+
+def run_challenge(code: str, case: dict) -> str:
+    """Return one rule action from restricted Docker; never execute on the host."""
+    prepared = prepare_challenge_input(case)
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("Rule code must be nonblank Python text.")
+    code_bytes = code.encode("utf-8")
+    if len(code_bytes) > MAX_RULE_BYTES:
+        raise ValueError("Rule code supports at most 64 KiB of UTF-8 text.")
+    image = image_id()
+    worker = Path(__file__).with_name("numeric_eval") / "rule_check.py"
+    worker_bytes = worker.read_bytes()
+    with TemporaryDirectory(prefix="replay-rule-") as directory:
+        inputs = Path(directory).resolve()
+        inputs.chmod(0o755)
+        (inputs / "input.json").write_text(
+            json.dumps(prepared, allow_nan=False, separators=(",", ":")), encoding="utf-8"
+        )
+        (inputs / "rule.py").write_bytes(code_bytes)
+        (inputs / "check.py").write_bytes(worker_bytes)
+        for path in inputs.iterdir():
+            path.chmod(0o444)
+        action = _run_rule_container(image, inputs)
+        if (prepared["position"], action) in (("cash", "sell"), ("long", "buy")):
+            raise RuntimeError("Rule action is invalid for the starting position.")
+        return action
+
+
+def _run_rule_container(image, inputs):
+    name = f"replay-rule-{uuid.uuid4().hex}"
+    try:
+        subprocess.run(container_command(name, image, inputs),
+                       check=True, capture_output=True, text=True, timeout=15)
+        waited = subprocess.run(["docker", "wait", name], check=True,
+                                capture_output=True, text=True, timeout=30)
+        # Successful workers are silent, so even rotated logs cannot hide extra output behind a report.
+        logs = subprocess.run(["docker", "logs", name], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        if logs.stdout:
+            raise RuntimeError("Rule produced extra output.")
+        action = {"10": "buy", "11": "sell", "12": "hold"}.get(waited.stdout.strip())
+        if action is None:
+            raise RuntimeError("Rule execution failed.")
+        return action
+    finally:
+        subprocess.run(["docker", "rm", "--force", name],
+                       check=True, capture_output=True, timeout=10)

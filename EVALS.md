@@ -1,7 +1,9 @@
 # Reviewing model responses
 
-`python -m unittest` tests the application and runner with fake API responses.
-It does not grade saved model outputs or validate trading strategies.
+`python -m unittest` tests generation with fake API responses and includes real
+Docker execution tests in `test_rule_check.py`. The full suite requires Docker
+and the existing `replay-numeric-eval:1` image described below. It does not grade
+saved model outputs or validate trading strategies.
 
 When authorized, `python eval_runner.py` sends one request per case and saves
 a new `eval_results_<timestamp>.jsonl` file. Each record includes the case and
@@ -98,9 +100,11 @@ from API completion, mocked unit tests, and static-review verdicts.
 Fixtures and the trusted worker are frozen at the start of each run, so edits
 during execution cannot silently change later cases or their recorded hashes.
 
-`python -m unittest` only checks trusted comparison/runner code and mocked
-Docker operations. It never executes the saved generated programs. Numerical
-success is limited to the fixtures and pinned runtime, not trading suitability.
+The numerical-runner unit tests check trusted comparison/runner code and mocked
+Docker operations. They never execute the saved generated programs. The rule
+challenge integration tests execute only their synthetic rule fixtures inside
+Docker. Numerical success is limited to the fixtures and pinned runtime, not
+trading suitability.
 
 The first numerical run is `numeric_results_20261118T060903450073Z.jsonl`:
 15 checks passed for each of the three responses (45 total), including both
@@ -160,3 +164,44 @@ The actual summary key was `total_pnl`, with value -628.8905188715553;
 `portfolio_return` was -0.006288905188715553. The run used the reviewed
 5/20 strategy and initial cash 100000 inside the sandbox, without OpenAI or
 trade placement. These values describe that historical download and period.
+
+## Synthetic rule challenge
+
+`rule_challenge.run_challenge(code, case)` validates the complete synthetic case
+with `prepare_challenge_input()` before starting Docker. It stages only that
+function's prepared history, position, and entry price in `input.json`, the
+generated source in `rule.py`, and the trusted `numeric_eval/rule_check.py` worker
+as `check.py`. The expected action, future bars, and project files are not
+mounted. Rule source is limited to 64 KiB of UTF-8 text.
+
+The worker uses the existing restricted image and container settings, including
+the memory cap and 25-second wall-time limit. A child process inside the
+container calls `decide()` with a 20-second timeout. The parent requires a zero
+child exit status and a well-formed reported action in a temporary result file.
+It reads at most five bytes and emits no report text: exit codes 10, 11, and 12
+carry `buy`, `sell`, and `hold`. Selling while in cash and buying while already
+long fail, checked against the original prepared position. Early child process
+exits without a valid result fail. The host rejects any Docker log output,
+including native descriptor writes, whitespace, and fake JSON reports.
+Log rotation cannot hide extra output behind a legitimate report
+because an accepted worker never prints one. Unhandled exceptions (including
+Python `SystemExit`) and invalid direct return values fail. The host removes each
+container even on failure. No generated code runs on the host, and there is no
+fallback without Docker.
+
+Run `.venv/bin/python -m unittest test_rule_check` for the real Docker tests, or
+`.venv/bin/python -m unittest` for the complete suite. Docker and the prebuilt
+image are required; these execution tests do not silently skip. Other challenge
+tests inspect staged inputs with mocked Docker calls without executing code.
+
+This local prototype keeps arbitrary Python and accepts a well-formed reported
+action. Replay cannot prove how the rule produced it or that `decide()` returned
+normally. Generated code can write to its result file and exit with status zero;
+`test_well_formed_report_is_accepted_without_proving_a_return` demonstrates this
+accepted limitation. Docker restrictions limit what arbitrary code can access;
+they do not make its report trustworthy.
+
+This slice does not compare the reported action with the expected answer and
+has no API route or page connection. Later, trusted host code must compare the
+report with the label kept outside the container. A match means only “this code
+reported the expected action for this case,” not “the rule is verified.”

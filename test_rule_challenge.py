@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import unittest
@@ -297,6 +298,51 @@ class ChallengeInputTests(unittest.TestCase):
         with patch("rule_challenge.subprocess.run", side_effect=outputs):
             with self.assertRaises(subprocess.CalledProcessError):
                 rule_challenge._run_rule_container("sha256:test", Path("/tmp/inputs"))
+
+    def test_comparison_reports_match_and_mismatch_without_staging_the_label(self):
+        code = "# café\r\ndef decide(history, position, entry_price):\r\n    return 'buy'\r\n"
+        for reported_action in ["buy", "hold"]:
+            with self.subTest(reported_action=reported_action):
+                tested_bytes = []
+                staged_paths = []
+
+                def execute(image, inputs):
+                    staged_paths.append(inputs)
+                    payload = (inputs / "input.json").read_text()
+                    self.assertEqual(json.loads(payload), {
+                        "history": self.case["bars"][:2], "position": "cash", "entry_price": None,
+                    })
+                    self.assertNotIn("expected_action", payload)
+                    self.assertNotIn(self.case["expected_action"], payload)
+                    tested_bytes.append((inputs / "rule.py").read_bytes())
+                    return reported_action
+
+                with patch("rule_challenge.image_id", return_value="sha256:test"):
+                    with patch("rule_challenge._run_rule_container", side_effect=execute):
+                        result = rule_challenge.compare_challenge(code, self.case)
+
+                self.assertFalse(staged_paths[0].exists())
+                self.assertEqual(tested_bytes, [code.encode("utf-8")])
+                self.assertEqual(result, {
+                    "expected_action": "buy",
+                    "reported_action": reported_action,
+                    "match": reported_action == "buy",
+                    "decision_date": "2025-01-03",
+                    "code_sha256": hashlib.sha256(tested_bytes[0]).hexdigest(),
+                })
+                self.assertIs(type(result["match"]), bool)
+
+    def test_comparison_propagates_docker_failure_without_a_result(self):
+        failures = [RuntimeError("Rule execution failed."),
+                    subprocess.TimeoutExpired(["docker", "wait"], 30)]
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                result = None
+                with patch("rule_challenge.image_id", return_value="sha256:test"):
+                    with patch("rule_challenge._run_rule_container", side_effect=failure):
+                        with self.assertRaises(type(failure)):
+                            result = rule_challenge.compare_challenge("raise RuntimeError('Docker only')", self.case)
+                self.assertIsNone(result)
 
 
 if __name__ == "__main__":

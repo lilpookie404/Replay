@@ -201,7 +201,9 @@ normally. Generated code can write to its result file and exit with status zero;
 accepted limitation. Docker restrictions limit what arbitrary code can access;
 they do not make its report trustworthy.
 
-This slice does not compare the reported action with the expected answer and
-has no API route or page connection. Later, trusted host code must compare the
-report with the label kept outside the container. A match means only “this code
-reported the expected action for this case,” not “the rule is verified.”
+`compare_challenge()` calls `run_challenge()` and, after Docker finishes,
+compares the reported action with the expected label in trusted host code. The
+label stays outside the container. It returns the expected and reported actions,
+a match boolean, the decision date, and the SHA-256 hash of the exact UTF-8 code
+bytes tested. The API and page remain disconnected. A match means only “this
+code reported the expected action for this case,” not “the rule is verified.”

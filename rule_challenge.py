@@ -1,5 +1,6 @@
 """Validate synthetic cases and run rules with answer-free input in Docker."""
 
+import hashlib
 import json
 import math
 import subprocess
@@ -117,6 +118,19 @@ def run_challenge(code: str, case: dict) -> str:
         if (prepared["position"], action) in (("cash", "sell"), ("long", "buy")):
             raise RuntimeError("Rule action is invalid for the starting position.")
         return action
+
+
+def compare_challenge(code: str, case: dict) -> dict:
+    """Compare an untrusted report for this case only; this does not verify the rule."""
+    reported_action = run_challenge(code, case)
+    expected_action = case["expected_action"]
+    return {
+        "expected_action": expected_action,
+        "reported_action": reported_action,
+        "match": reported_action == expected_action,
+        "decision_date": case["bars"][case["decision_index"]]["date"],
+        "code_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
+    }
 
 
 def _run_rule_container(image, inputs):

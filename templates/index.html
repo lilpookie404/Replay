@@ -91,9 +91,63 @@
       </section>
     </div>
 
-    <section class="backtest-card" aria-labelledby="backtest-title">
+    <section id="rule-challenge" class="challenge-card" aria-labelledby="challenge-title">
       <div class="section-heading">
         <span class="step" aria-hidden="true">03</span>
+        <h2 id="challenge-title">Synthetic rule challenge</h2>
+      </div>
+      <p class="field-hint" id="challenge-hint">Use invented daily prices to describe one case. Only bars through the decision day are used to check the generated rule.</p>
+      <div id="challenge-form" class="challenge-form" role="form" aria-labelledby="challenge-title" aria-describedby="challenge-hint">
+        <fieldset class="challenge-bars">
+          <legend>Synthetic daily bars</legend>
+          <p class="field-hint">Keep dates in order, oldest first. Open and Close must be positive prices.</p>
+          {% for day, opening_price, closing_price in [('2025-01-02', 100, 101), ('2025-01-03', 102, 103), ('2025-01-06', 104, 105)] %}
+          <fieldset class="challenge-bar">
+            <legend>Bar {{ loop.index }}</legend>
+            <div class="challenge-bar-fields">
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-date">Date</label><input id="challenge-bar-{{ loop.index }}-date" name="bar_{{ loop.index }}_date" type="date" value="{{ day }}"></div>
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-open">Open</label><input id="challenge-bar-{{ loop.index }}-open" name="bar_{{ loop.index }}_open" type="number" min="0" step="any" value="{{ opening_price }}"></div>
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-close">Close</label><input id="challenge-bar-{{ loop.index }}-close" name="bar_{{ loop.index }}_close" type="number" min="0" step="any" value="{{ closing_price }}"></div>
+            </div>
+          </fieldset>
+          {% endfor %}
+        </fieldset>
+        <div class="challenge-fields">
+          <div class="field">
+            <label for="challenge-decision-day">Decision day</label>
+            <select id="challenge-decision-day" name="decision_index" aria-describedby="challenge-decision-hint">
+              <option value="0">Bar 1</option><option value="1" selected>Bar 2</option><option value="2">Bar 3</option>
+            </select>
+            <p class="field-hint" id="challenge-decision-hint">Decide at this bar's close. Later bars stay out of the rule's input.</p>
+          </div>
+          <div class="field">
+            <label for="challenge-position">Starting position</label>
+            <select id="challenge-position" name="position"><option value="cash" selected>Cash</option><option value="long">Long</option></select>
+          </div>
+          <div class="field">
+            <label for="challenge-entry-price">Entry price (long only)</label>
+            <input id="challenge-entry-price" name="entry_price" type="number" min="0" step="any" placeholder="e.g. 100" aria-describedby="challenge-entry-hint">
+            <p class="field-hint" id="challenge-entry-hint">Leave blank in cash. Enter a positive price when long.</p>
+          </div>
+          <div class="field">
+            <label for="challenge-expected-action">Expected action</label>
+            <select id="challenge-expected-action" name="expected_action" aria-describedby="challenge-action-hint"><option value="buy" selected>Buy</option><option value="sell">Sell</option><option value="hold">Hold</option></select>
+            <p class="field-hint" id="challenge-action-hint">Cash can buy or hold. Long can sell or hold.</p>
+          </div>
+        </div>
+        <div class="challenge-actions">
+          <button id="check-generated-rule" class="button button-primary" type="button" disabled aria-describedby="challenge-availability">Check generated rule</button>
+          <p class="field-hint" id="challenge-availability">Checking is not available yet. You can edit this synthetic case.</p>
+        </div>
+        <div id="challenge-result" class="challenge-result" role="status" aria-live="polite" aria-atomic="true">No challenge checked yet.</div>
+        <p id="challenge-error" class="field-hint" role="alert" aria-atomic="true"></p>
+      </div>
+      <p class="field-hint">A match covers this synthetic case only. It does not verify the whole rule.</p>
+    </section>
+
+    <section class="backtest-card" aria-labelledby="backtest-title">
+      <div class="section-heading">
+        <span class="step" aria-hidden="true">04</span>
         <h2 id="backtest-title">Run a reviewed SMA simulation.</h2>
         <span class="tag backtest-tag">Reviewed SMA · Simulation only</span>
       </div>

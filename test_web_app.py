@@ -88,22 +88,62 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(response.get_json()["brief"], "Buy below RSI 30.")
         self.assertEqual(response.get_json()["code"], DECIDE_CODE)
 
-    def test_page_offers_only_the_reviewed_sma_simulation_separate_from_generated_code(self):
+    def test_page_renders_disabled_synthetic_challenge_and_preserves_sma_controls(self):
         class Controls(HTMLParser):
             def __init__(self):
                 super().__init__()
                 self.by_id = {}
+                self.labels = {}
+                self.label_for = None
 
             def handle_starttag(self, tag, attrs):
                 attrs = dict(attrs)
                 if "id" in attrs:
                     self.by_id[attrs["id"]] = attrs
+                if tag == "label":
+                    self.label_for = attrs.get("for")
+
+            def handle_data(self, data):
+                if self.label_for:
+                    self.labels[self.label_for] = self.labels.get(self.label_for, "") + data
+
+            def handle_endtag(self, tag):
+                if tag == "label":
+                    self.label_for = None
 
         response = self.client.get("/")
         page = Controls()
-        page.feed(response.get_data(as_text=True))
+        html = response.get_data(as_text=True)
+        page.feed(html)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Synthetic rule challenge", html)
+        self.assertIn("Synthetic daily bars", html)
+        self.assertLess(html.index('id="code-output"'), html.index('id="rule-challenge"'))
+        self.assertLess(html.index('id="rule-challenge"'), html.index('id="backtest-title"'))
+        self.assertEqual(page.by_id["challenge-form"]["role"], "form")
+        for bar in range(1, 4):
+            for field, label, kind in [("date", "Date", "date"), ("open", "Open", "number"),
+                                       ("close", "Close", "number")]:
+                control = f"challenge-bar-{bar}-{field}"
+                self.assertEqual(page.labels[control], label)
+                self.assertEqual(page.by_id[control]["type"], kind)
+                self.assertNotIn("disabled", page.by_id[control])
+                self.assertNotIn("readonly", page.by_id[control])
+        for control, label in [
+            ("challenge-decision-day", "Decision day"), ("challenge-position", "Starting position"),
+            ("challenge-entry-price", "Entry price (long only)"), ("challenge-expected-action", "Expected action"),
+        ]:
+            self.assertEqual(page.labels[control], label)
+        self.assertIn("Check generated rule", html)
+        self.assertIn("disabled", page.by_id["check-generated-rule"])
+        self.assertEqual(page.by_id["check-generated-rule"]["type"], "button")
+        self.assertEqual(page.by_id["challenge-result"]["role"], "status")
+        self.assertEqual(page.by_id["challenge-error"]["role"], "alert")
+        self.assertIn("A match covers this synthetic case only", html)
         self.assertNotIn("example-strategy", page.by_id)
         self.assertNotIn("run-example-backtest", page.by_id)
+        for control in ["ticker", "start-date", "end-date"]:
+            self.assertIn(control, page.by_id)
         self.assertEqual(page.by_id["fast-sma"]["type"], "number")
         self.assertEqual(page.by_id["slow-sma"]["type"], "number")
         self.assertNotIn("disabled", page.by_id["run-chosen-sma"])

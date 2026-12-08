@@ -1,6 +1,8 @@
+import hashlib
 import os
 import subprocess
 import unittest
+from copy import deepcopy
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,6 +180,120 @@ class WebAppTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 502)
                 self.assertIn("AI response", response.get_json()["error"])
                 self.assertNotIn("text", response.get_json())
+
+
+class RuleChallengeAPITests(unittest.TestCase):
+    def setUp(self):
+        self.openai = self.enterContext(patch("web_app.OpenAI"))
+        self.load_dotenv = self.enterContext(patch("web_app.load_dotenv"))
+        self.request_strategy = self.enterContext(patch("web_app.request_strategy"))
+        self.image = self.enterContext(patch("rule_challenge.image_id"))
+        self.sandbox = self.enterContext(patch("rule_challenge._run_rule_container"))
+        self.client = web_app.app.test_client()
+        self.payload = {
+            "code": "def decide(history, position, entry_price):\n    return 'buy'\n",
+            "case": {
+                "bars": [{"date": "2025-01-02", "Open": 100, "Close": 101}],
+                "decision_index": 0, "position": "cash", "expected_action": "buy",
+            },
+        }
+
+    def tearDown(self):
+        self.openai.assert_not_called()
+        self.load_dotenv.assert_not_called()
+        self.request_strategy.assert_not_called()
+        self.image.assert_not_called()
+        self.sandbox.assert_not_called()
+
+    def test_match_and_mismatch_return_the_host_comparison(self):
+        for action in ["buy", "hold"]:
+            with self.subTest(action=action):
+                report = {
+                    "expected_action": "buy", "reported_action": action, "match": action == "buy",
+                    "decision_date": "2025-01-02",
+                    "code_sha256": hashlib.sha256(self.payload["code"].encode("utf-8")).hexdigest(),
+                }
+                with patch("rule_challenge.compare_challenge", return_value=report) as compare:
+                    response = self.client.post("/api/check-rule", json=self.payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json(), report)
+                compare.assert_called_once_with(self.payload["code"], self.payload["case"])
+
+    def test_missing_malformed_or_non_object_json_is_rejected(self):
+        for body, content_type in [
+            (None, None), ("{", "application/json"), ("null", "application/json"),
+            ("[]", "application/json"), ('"code"', "application/json"),
+            ("42", "application/json"), ("true", "application/json"),
+            ("[" * 1500 + "]" * 1500, "application/json"),
+            (b"\xff", "application/json"),
+            ("code=buy", "text/plain"),
+        ]:
+            with self.subTest(content_type=content_type, body_length=len(body or "")):
+                response = self.client.post("/api/check-rule", data=body, content_type=content_type)
+                self.assertEqual(response.status_code, 400)
+                self.assertIsInstance(response.get_json()["error"], str)
+
+    def test_exactly_code_and_case_are_required(self):
+        for payload in [{}, {"code": self.payload["code"]}, {"case": self.payload["case"]},
+                        {**self.payload, "idea": "Do not generate a rule"}]:
+            with self.subTest(fields=list(payload)):
+                response = self.client.post("/api/check-rule", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("error", response.get_json())
+
+    def test_invalid_code_or_case_is_rejected_before_docker(self):
+        payloads = [{**self.payload, "code": code}
+                    for code in [None, "", " \t", 42, True, [], "x" * (64 * 1024 + 1), "\ud800"]]
+        payloads.extend({**self.payload, "case": case} for case in [None, [], {}])
+        for field, value in [("expected_action", "sell"), ("decision_index", 1), ("position", "flat")]:
+            payloads.append({**self.payload, "case": {**self.payload["case"], field: value}})
+        invalid_date = deepcopy(self.payload)
+        invalid_date["case"]["bars"][0]["date"] = "/private/local-secret"
+        payloads.append(invalid_date)
+        for payload in payloads:
+            with self.subTest(code_type=type(payload["code"]).__name__, case_type=type(payload["case"]).__name__):
+                response = self.client.post("/api/check-rule", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": "Invalid rule challenge inputs."})
+
+    def test_oversized_requests_are_rejected_before_json_parsing(self):
+        for overrides in [{}, {"CONTENT_LENGTH": "", "wsgi.input_terminated": True}]:
+            with self.subTest(streamed=bool(overrides)):
+                with patch.object(web_app.app.json, "loads", side_effect=AssertionError("Must not parse")) as loads:
+                    response = self.client.post(
+                        "/api/check-rule", data=b" " * (256 * 1024 + 1),
+                        content_type="application/json", environ_overrides=overrides,
+                    )
+                    loads.assert_not_called()
+                self.assertEqual(response.status_code, 400)
+                self.assertIsInstance(response.get_json()["error"], str)
+
+    def test_request_at_size_limit_is_accepted(self):
+        body = web_app.app.json.dumps(self.payload).encode("utf-8")
+        body += b" " * (256 * 1024 - len(body))
+        for overrides in [{}, {"CONTENT_LENGTH": "", "wsgi.input_terminated": True}]:
+            with self.subTest(streamed=bool(overrides)):
+                with patch("rule_challenge.compare_challenge", return_value={"match": True}) as compare:
+                    response = self.client.post(
+                        "/api/check-rule", data=body, content_type="application/json",
+                        environ_overrides=overrides,
+                    )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json(), {"match": True})
+                compare.assert_called_once_with(self.payload["code"], self.payload["case"])
+
+    def test_sandbox_failures_return_generic_json_503(self):
+        for error in [
+            RuntimeError("Rule exception at /private/local-secret"),
+            FileNotFoundError("Docker missing at /private/local-secret"),
+            subprocess.CalledProcessError(1, ["docker", "/private/local-secret"]),
+            subprocess.TimeoutExpired(["docker", "/private/local-secret"], 30),
+        ]:
+            with self.subTest(error=type(error).__name__):
+                with patch("rule_challenge.compare_challenge", side_effect=error):
+                    response = self.client.post("/api/check-rule", json=self.payload)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.get_json(), {"error": "Rule challenge is unavailable. Try again later."})
 
 
 class ExampleBacktestTests(unittest.TestCase):

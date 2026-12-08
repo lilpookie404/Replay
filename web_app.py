@@ -5,12 +5,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 from openai import OpenAI, OpenAIError
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 import backtest
+import rule_challenge
 from replay import parse_strategy_sections, request_strategy
 
 
 app = Flask(__name__)
+MAX_CHALLENGE_REQUEST_BYTES = 256 * 1024
 
 SAFE_BACKTEST_INPUT_ERRORS = {
     backtest.HISTORY_LIMIT_ERROR,
@@ -61,6 +64,33 @@ def generate():
         return jsonify(error=str(error)), 502
 
     return jsonify(text=text, brief=brief, explanation=explanation, code=code)
+
+
+@app.post("/api/check-rule")
+def check_rule():
+    # One extra byte detects oversized streams before JSON parsing.
+    request.max_content_length = MAX_CHALLENGE_REQUEST_BYTES + 1
+    try:
+        body = request.stream.read(MAX_CHALLENGE_REQUEST_BYTES + 1)
+        if len(body) > MAX_CHALLENGE_REQUEST_BYTES:
+            raise RequestEntityTooLarge()
+        if not request.is_json:
+            return jsonify(error="Provide only code and case as a JSON object."), 400
+        payload = app.json.loads(body)
+    except RequestEntityTooLarge:
+        return jsonify(error="Rule challenge requests support at most 256 KiB."), 400
+    except (BadRequest, ValueError, RecursionError):
+        return jsonify(error="Provide a valid JSON object with only code and case."), 400
+    if not isinstance(payload, dict) or set(payload) != {"code", "case"}:
+        return jsonify(error="Provide only code and case as a JSON object."), 400
+
+    try:
+        result = rule_challenge.compare_challenge(payload["code"], payload["case"])
+    except ValueError:
+        return jsonify(error="Invalid rule challenge inputs."), 400
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return jsonify(error="Rule challenge is unavailable. Try again later."), 503
+    return jsonify(result)
 
 
 @app.post("/api/backtest-example")

@@ -205,5 +205,14 @@ they do not make its report trustworthy.
 compares the reported action with the expected label in trusted host code. The
 label stays outside the container. It returns the expected and reported actions,
 a match boolean, the decision date, and the SHA-256 hash of the exact UTF-8 code
-bytes tested. The API and page remain disconnected. A match means only “this
-code reported the expected action for this case,” not “the rule is verified.”
+bytes tested. A match means only “this code reported the expected action for
+this case,” not “the rule is verified.”
+
+`POST /api/check-rule` accepts a JSON object containing exactly `code` and
+`case`, calls `compare_challenge()`, and returns its comparison result. It does
+not generate code or call OpenAI. This route limits the request body to 256 KiB
+before JSON parsing, including streamed bodies without a Content-Length header.
+Invalid input, including oversized requests, returns a safe JSON 400; Docker
+and worker failures return a generic JSON 503 without exception text or local
+paths. The page remains disconnected from the challenge route. The existing
+generation and SMA routes are unchanged.

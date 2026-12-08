@@ -8,6 +8,7 @@
   <title>Replay | Your strategy workspace</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <script src="{{ url_for('static', filename='generate.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='challenge.js') }}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to workspace</a>
@@ -85,7 +86,7 @@
             <button class="copy-button" type="button" disabled>Copy code</button>
           </div>
           <pre><code id="code-output"><span class="code-comment"># Your strategy code will appear here.
-# Generated code is for inspection only.</span></code></pre>
+# Inspect the generated rule, then challenge its decisions.</span></code></pre>
           <p id="code-note" class="code-note">Awaiting your first idea.</p>
         </article>
       </section>
@@ -137,7 +138,7 @@
         </div>
         <div class="challenge-actions">
           <button id="check-generated-rule" class="button button-primary" type="button" disabled aria-describedby="challenge-availability">Check generated rule</button>
-          <p class="field-hint" id="challenge-availability">Checking is not available yet. You can edit this synthetic case.</p>
+          <p class="field-hint" id="challenge-availability">Generate a strategy before checking this synthetic case.</p>
         </div>
         <div id="challenge-result" class="challenge-result" role="status" aria-live="polite" aria-atomic="true">No challenge checked yet.</div>
         <p id="challenge-error" class="field-hint" role="alert" aria-atomic="true"></p>

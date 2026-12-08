@@ -7,6 +7,14 @@ const code = document.getElementById("code-output");
 const briefStatus = document.getElementById("brief-status");
 const briefIdea = document.getElementById("brief-idea");
 const briefSummary = document.getElementById("brief-summary");
+code.dataset.ready = "false";
+
+function setCodeReady(ready) {
+  code.dataset.ready = String(ready);
+  document.dispatchEvent(new Event("replay:code-changed"));
+}
+
+idea.addEventListener("input", () => setCodeReady(false));
 
 function addInlineText(parent, text) {
   const markers = /(\*\*([^*]+)\*\*|`([^`]+)`)/g;
@@ -70,6 +78,7 @@ function renderExplanation(text) {
 
 button.addEventListener("click", async () => {
   if (button.disabled) return;
+  setCodeReady(false);
   error.textContent = "";
   if (!idea.value.trim()) {
     error.textContent = "Please enter a trading idea.";
@@ -113,8 +122,10 @@ button.addEventListener("click", async () => {
     briefIdea.textContent = submittedIdea.trim();
     briefSummary.textContent = data.brief;
     document.getElementById("explanation-placeholder").hidden = true;
-    document.getElementById("code-note").textContent = "Generated code is for inspection only.";
+    document.getElementById("code-note").textContent = "Check this generated rule against one synthetic case below.";
+    setCodeReady(idea.value === submittedIdea);
   } catch {
+    setCodeReady(false);
     error.textContent = "Could not generate a strategy. Check that Replay is running and try again.";
   } finally {
     button.disabled = false;

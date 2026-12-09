@@ -3,6 +3,7 @@ import os
 import subprocess
 import unittest
 from copy import deepcopy
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -121,6 +122,14 @@ class WebAppTests(unittest.TestCase):
         self.assertLess(html.index('id="code-output"'), html.index('id="rule-challenge"'))
         self.assertLess(html.index('id="rule-challenge"'), html.index('id="backtest-title"'))
         self.assertEqual(page.by_id["challenge-form"]["role"], "form")
+        self.assertEqual(page.by_id["challenge-bars-list"]["tabindex"], "0")
+        self.assertIn("Add bar", html)
+        self.assertIn("Remove last bar", html)
+        self.assertIn("1 to 365 bars", html)
+        self.assertIn("3 of 365 bars", html)
+        for control in ["add-challenge-bar", "remove-challenge-bar"]:
+            self.assertEqual(page.by_id[control]["type"], "button")
+        self.assertNotIn("challenge-bar-4-date", page.by_id)
         for bar in range(1, 4):
             for field, label, kind in [("date", "Date", "date"), ("open", "Open", "number"),
                                        ("close", "Close", "number")]:
@@ -272,6 +281,40 @@ class RuleChallengeAPITests(unittest.TestCase):
                 response = self.client.post("/api/check-rule", data=body, content_type=content_type)
                 self.assertEqual(response.status_code, 400)
                 self.assertIsInstance(response.get_json()["error"], str)
+
+    def test_cases_with_added_or_removed_bars_and_later_decisions_are_forwarded(self):
+        for count in [1, 2, 3, 21, 365]:
+            with self.subTest(count=count):
+                payload = deepcopy(self.payload)
+                payload["case"]["bars"] = [
+                    {"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(), "Open": 100, "Close": 101}
+                    for i in range(count)
+                ]
+                payload["case"]["decision_index"] = count - 1
+                comparison = {
+                    "expected_action": "buy", "reported_action": "buy", "match": True,
+                    "decision_date": payload["case"]["bars"][-1]["date"],
+                    "code_sha256": hashlib.sha256(payload["code"].encode("utf-8")).hexdigest(),
+                }
+                with patch("rule_challenge.compare_challenge", return_value=comparison) as compare:
+                    response = self.client.post("/api/check-rule", json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json(), comparison)
+                compare.assert_called_once_with(payload["code"], payload["case"])
+
+    def test_366_bars_or_invalid_added_dates_are_rejected_before_docker(self):
+        for count, invalid_date in [(366, None), (21, "2025-02-30"), (21, "2025-01-01")]:
+            with self.subTest(count=count, invalid_date=invalid_date):
+                payload = deepcopy(self.payload)
+                payload["case"]["bars"] = [
+                    {"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(), "Open": 100, "Close": 101}
+                    for i in range(count)
+                ]
+                if invalid_date:
+                    payload["case"]["bars"][-1]["date"] = invalid_date
+                response = self.client.post("/api/check-rule", json=payload)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json(), {"error": "Invalid rule challenge inputs."})
 
     def test_exactly_code_and_case_are_required(self):
         for payload in [{}, {"code": self.payload["code"]}, {"case": self.payload["case"]},

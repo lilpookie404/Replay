@@ -5,6 +5,11 @@
   const result = document.getElementById("challenge-result");
   const error = document.getElementById("challenge-error");
   const availability = document.getElementById("challenge-availability");
+  const barList = document.getElementById("challenge-bars-list");
+  const addBar = document.getElementById("add-challenge-bar");
+  const removeBar = document.getElementById("remove-challenge-bar");
+  const decisionDay = document.getElementById("challenge-decision-day");
+  const MAX_BARS = 365;
   let revision = 0;
   let busy = false;
 
@@ -32,18 +37,64 @@
   form.addEventListener("input", invalidate);
   form.addEventListener("change", invalidate);
   document.addEventListener("replay:code-changed", invalidate);
+  syncBars();
   updateButton();
 
+  function syncBars() {
+    const selected = Number(decisionDay.value);
+    const count = barList.children.length;
+    decisionDay.replaceChildren(...Array.from({ length: count }, (_, i) => {
+      const option = document.createElement("option");
+      option.value = String(i);
+      option.textContent = `Bar ${i + 1}`;
+      return option;
+    }));
+    decisionDay.value = String(Number.isInteger(selected) && selected >= 0 ? Math.min(selected, count - 1) : 0);
+    addBar.disabled = count >= MAX_BARS;
+    removeBar.disabled = count <= 1;
+    document.getElementById("challenge-bar-count").textContent = `${count} of ${MAX_BARS} bars`;
+  }
+
+  addBar.addEventListener("click", () => {
+    if (barList.children.length >= MAX_BARS) return;
+    const number = barList.children.length + 1;
+    const row = barList.children[0].cloneNode(true);
+    row.querySelector("legend").textContent = `Bar ${number}`;
+    const labels = row.querySelectorAll("label");
+    row.querySelectorAll("input").forEach((input, i) => {
+      const field = ["date", "open", "close"][i];
+      input.id = `challenge-bar-${number}-${field}`;
+      input.name = `bar_${number}_${field}`;
+      input.value = "";
+      labels[i].htmlFor = input.id;
+    });
+    barList.append(row);
+    syncBars();
+    invalidate();
+    row.querySelector("input").focus();
+  });
+
+  removeBar.addEventListener("click", () => {
+    if (barList.children.length <= 1) return;
+    barList.lastElementChild.remove();
+    syncBars();
+    invalidate();
+  });
+
   function readCase() {
-    const bars = [1, 2, 3].map((i) => {
-      const day = document.getElementById(`challenge-bar-${i}-date`).value;
+    const rows = Array.from(barList.children);
+    if (rows.length < 1 || rows.length > MAX_BARS) throw new Error(`Use 1 to ${MAX_BARS} synthetic bars.`);
+    const bars = rows.map((row, index) => {
+      const i = index + 1;
+      const [dateInput, openInput, closeInput] = row.querySelectorAll("input");
+      const day = dateInput.value;
       const time = Date.parse(`${day}T00:00:00Z`);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")
           || !Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day) {
         throw new Error(`Bar ${i} needs a valid date (YYYY-MM-DD).`);
       }
-      const Open = document.getElementById(`challenge-bar-${i}-open`).valueAsNumber;
-      const Close = document.getElementById(`challenge-bar-${i}-close`).valueAsNumber;
+      const Open = openInput.valueAsNumber;
+      const Close = closeInput.valueAsNumber;
       if (![Open, Close].every((price) => Number.isFinite(price) && price > 0)) {
         throw new Error(`Bar ${i} Open and Close must be positive finite prices.`);
       }
@@ -52,8 +103,10 @@
     if (bars.some((bar, i) => i > 0 && bar.date <= bars[i - 1].date)) {
       throw new Error("Bar dates must be unique and ordered from oldest to newest.");
     }
-    const decision = document.getElementById("challenge-decision-day").value;
-    if (!/^[012]$/.test(decision)) throw new Error("Choose a decision day from the three bars.");
+    const decision = decisionDay.value;
+    if (!/^(0|[1-9]\d*)$/.test(decision) || Number(decision) >= bars.length) {
+      throw new Error("Choose a decision day from the displayed bars.");
+    }
     const position = document.getElementById("challenge-position").value;
     if (!["cash", "long"].includes(position)) throw new Error("Choose cash or long as the starting position.");
     const entry = document.getElementById("challenge-entry-price");

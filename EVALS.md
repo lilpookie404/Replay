@@ -214,13 +214,17 @@ not generate code or call OpenAI. This route limits the request body to 256 KiB
 before JSON parsing, including streamed bodies without a Content-Length header.
 Invalid input, including oversized requests, returns a safe JSON 400; Docker
 and worker failures return a generic JSON 503 without exception text or local
-paths. The page sends one editable three-bar case and the current generated
-code when the user chooses Check generated rule. Placeholder code cannot be
-sent. Editing the case or starting another idea clears the previous comparison;
-responses for older inputs are discarded. The page checks the returned actions,
+paths. The page starts with three sample bars and supports one editable case
+with 1–365 bars. Add bar appends a blank row; Remove last bar keeps at least one
+row. Decision-day choices follow the visible bars, preserving the selection
+when possible and otherwise moving it to the last remaining bar. The page sends
+the case and current generated code when the user chooses Check generated rule.
+Placeholder code cannot be sent. Editing the case or starting another idea
+clears the previous comparison; responses for older inputs are discarded.
+The page checks the returned actions,
 decision date, match flag, and full code hash before displaying the comparison
-and a shortened hash. Saving cases and adding bars are not implemented. The
-existing generation and SMA API routes are unchanged.
+and a shortened hash. Saving cases is not implemented. The existing generation
+and SMA API routes are unchanged.
 
 Run `node --test test_generate.js test_challenge.js` for the generation and
 challenge script tests. These use mocked requests without executing rule code.

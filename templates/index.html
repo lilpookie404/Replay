@@ -101,7 +101,8 @@
       <div id="challenge-form" class="challenge-form" role="form" aria-labelledby="challenge-title" aria-describedby="challenge-hint">
         <fieldset class="challenge-bars">
           <legend>Synthetic daily bars</legend>
-          <p class="field-hint">Keep dates in order, oldest first. Open and Close must be positive prices.</p>
+          <p class="field-hint" id="challenge-bars-hint">Use 1 to 365 bars. Keep dates in order, oldest first. Open and Close must be positive prices.</p>
+          <div id="challenge-bars-list" class="challenge-bars-list" role="region" aria-label="Editable synthetic bars" tabindex="0">
           {% for day, opening_price, closing_price in [('2025-01-02', 100, 101), ('2025-01-03', 102, 103), ('2025-01-06', 104, 105)] %}
           <fieldset class="challenge-bar">
             <legend>Bar {{ loop.index }}</legend>
@@ -112,6 +113,12 @@
             </div>
           </fieldset>
           {% endfor %}
+          </div>
+          <div class="challenge-bar-actions">
+            <button id="add-challenge-bar" class="button" type="button" disabled aria-controls="challenge-bars-list challenge-decision-day" aria-describedby="challenge-bars-hint">Add bar</button>
+            <button id="remove-challenge-bar" class="button" type="button" disabled aria-controls="challenge-bars-list challenge-decision-day" aria-describedby="challenge-bars-hint">Remove last bar</button>
+            <p id="challenge-bar-count" class="field-hint" role="status">3 of 365 bars</p>
+          </div>
         </fieldset>
         <div class="challenge-fields">
           <div class="field">

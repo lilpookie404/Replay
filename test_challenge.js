@@ -14,9 +14,9 @@ const report = (changes = {}) => ({
 const response = (data = report(), ok = true) => ({ ok, json: async () => data });
 
 function setup(fetch, { ready = true, generation = false, crypto = webcrypto } = {}) {
-  function element() {
+  function element(tagName = "div") {
     return {
-      value: "", dataset: {}, disabled: false, attributes: {}, listeners: {}, children: [],
+      tagName, value: "", dataset: {}, disabled: false, attributes: {}, listeners: {}, children: [],
       get valueAsNumber() { return this.value.trim() ? Number(this.value) : NaN; },
       get textContent() { return this.children.map((child) => child.textContent).join(""); },
       set textContent(value) { this.children = value ? [{ textContent: value }] : []; },
@@ -25,14 +25,33 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto } =
       dispatchEvent(event) { return this.listeners[event.type]?.(event); },
       setAttribute(name, value) { this.attributes[name] = value; },
       removeAttribute(name) { delete this.attributes[name]; },
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; },
+      append(...children) {
+        for (const child of children) child.parent = this;
+        this.children.push(...children);
+      },
+      replaceChildren(...children) { this.children = []; this.append(...children); },
+      get lastElementChild() { return this.children.at(-1); },
+      remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+      querySelectorAll(selector) {
+        return this.children.flatMap((child) => [
+          ...(child.tagName === selector ? [child] : []), ...(child.querySelectorAll?.(selector) ?? []),
+        ]);
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0]; },
+      cloneNode() {
+        const cloned = element(this.tagName);
+        for (const key of ["id", "name", "type", "htmlFor", "value"]) cloned[key] = this[key];
+        cloned.append(...this.children.map((child) => child.cloneNode?.(true) ?? { ...child }));
+        return cloned;
+      },
+      focus() { this.focused = true; },
     };
   }
   const elements = {};
   const document = Object.assign(element(), {
-    getElementById: (id) => elements[id] ??= element(),
-    createElement: () => element(), createTextNode: (textContent) => ({ textContent }),
+    getElementById: (id) => elements["challenge-bars-list"]?.querySelectorAll("input").find((input) => input.id === id)
+      ?? (elements[id] ??= Object.assign(element(), { id })),
+    createElement: (tagName) => element(tagName), createTextNode: (textContent) => ({ textContent }),
   });
   const get = document.getElementById;
   get("code-output").textContent = ready ? code : "# Your strategy code will appear here.";
@@ -43,9 +62,22 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto } =
     [1, "2025-01-02", "100", "101"], [2, "2025-01-03", "102", "103"],
     [3, "2025-01-06", "104", "105"],
   ]) {
-    get(`challenge-bar-${i}-date`).value = day;
-    get(`challenge-bar-${i}-open`).value = open;
-    get(`challenge-bar-${i}-close`).value = close;
+    const row = element("fieldset");
+    const legend = element("legend");
+    legend.textContent = `Bar ${i}`;
+    row.append(legend);
+    for (const [field, value] of [["date", day], ["open", open], ["close", close]]) {
+      const id = `challenge-bar-${i}-${field}`;
+      const input = get(id);
+      input.tagName = "input";
+      input.value = value;
+      input.type = field === "date" ? "date" : "number";
+      input.name = `bar_${i}_${field}`;
+      const label = element("label");
+      label.htmlFor = id;
+      row.append(label, input);
+    }
+    get("challenge-bars-list").append(row);
   }
   get("challenge-decision-day").value = "1";
   get("challenge-position").value = "cash";
@@ -56,6 +88,8 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto } =
   runInContext(script, context);
   return {
     elements, click: get("check-generated-rule").listeners.click,
+    add: get("add-challenge-bar").listeners.click,
+    remove: get("remove-challenge-bar").listeners.click,
     change(id, value, type = "input") {
       get(id).value = value;
       get("challenge-form").dispatchEvent(new Event(type));
@@ -138,6 +172,141 @@ test("a long position sends its positive entry price and expected sell action", 
   assert.equal(payload.case.entry_price, 99.5);
   assert.equal(payload.case.position, "long");
   assert.match(elements["challenge-result"].textContent, /Expected action: sell/);
+});
+
+function fillAddedBar(ui, number) {
+  const day = new Date(Date.UTC(2025, 0, number + 3)).toISOString().slice(0, 10);
+  ui.change(`challenge-bar-${number}-date`, day);
+  ui.change(`challenge-bar-${number}-open`, "100");
+  ui.change(`challenge-bar-${number}-close`, "101");
+  return day;
+}
+
+test("adding and removing bars keeps labels, choices, and selected decision valid", async () => {
+  const requests = [];
+  const ui = setup(async (url, options) => {
+    const payload = JSON.parse(options.body);
+    requests.push(payload);
+    return response(report({ decision_date: payload.case.bars[payload.case.decision_index].date }));
+  });
+  const list = ui.elements["challenge-bars-list"];
+  const decision = ui.elements["challenge-decision-day"];
+  assert.equal(list.children.length, 3);
+  ui.add();
+  assert.equal(list.children.length, 4);
+  assert.equal(decision.value, "1");
+  assert.deepEqual(decision.children.map((option) => option.value), ["0", "1", "2", "3"]);
+  const inputs = list.lastElementChild.querySelectorAll("input");
+  assert.deepEqual(inputs.map((input) => input.id), ["challenge-bar-4-date", "challenge-bar-4-open", "challenge-bar-4-close"]);
+  assert.deepEqual(list.lastElementChild.querySelectorAll("label").map((label) => label.htmlFor), inputs.map((input) => input.id));
+  assert.deepEqual(inputs.map((input) => input.name), ["bar_4_date", "bar_4_open", "bar_4_close"]);
+  assert.ok(inputs.every((input) => input.value === ""));
+  fillAddedBar(ui, 4);
+  ui.change("challenge-decision-day", "3", "change");
+  await ui.click();
+  assert.equal(requests[0].case.bars.length, 4);
+  assert.equal(requests[0].case.decision_index, 3);
+  assert.match(ui.elements["challenge-result"].textContent, /2025-01-07/);
+  ui.remove();
+  assert.equal(list.children.length, 3);
+  assert.equal(decision.value, "2");
+  assert.doesNotMatch(ui.elements["challenge-result"].textContent, /Match/);
+  await ui.click();
+  assert.equal(requests[1].case.bars.length, 3);
+  assert.equal(requests[1].case.decision_index, 2);
+  ui.remove();
+  ui.remove();
+  assert.equal(list.children.length, 1);
+  assert.equal(decision.value, "0");
+  assert.equal(ui.elements["remove-challenge-bar"].disabled, true);
+  ui.remove();
+  assert.equal(list.children.length, 1);
+});
+
+test("a rule can be checked at a decision day beyond the first twenty bars", async () => {
+  let payload;
+  const ui = setup(async (url, options) => {
+    payload = JSON.parse(options.body);
+    return response(report({ decision_date: payload.case.bars[20].date }));
+  });
+  for (let i = 4; i <= 21; i += 1) {
+    ui.add();
+    fillAddedBar(ui, i);
+  }
+  ui.change("challenge-decision-day", "20", "change");
+  await ui.click();
+  assert.equal(payload.case.bars.length, 21);
+  assert.equal(payload.case.decision_index, 20);
+  assert.match(ui.elements["challenge-result"].textContent, /Match/);
+});
+
+test("new bars must have valid ordered dates and prices before any request", async () => {
+  for (const day of ["", "2025-02-30", "2025-01-06", "2025-01-01", "0000-01-01"]) {
+    const ui = setup(() => assert.fail("Invalid new bars must not be sent"));
+    ui.add();
+    fillAddedBar(ui, 4);
+    ui.change("challenge-bar-4-date", day);
+    await ui.click();
+    assert.match(ui.elements["challenge-error"].textContent, /date/i);
+  }
+  const ui = setup(async () => response());
+  ui.add();
+  fillAddedBar(ui, 4);
+  ui.change("challenge-bar-4-close", "0");
+  await ui.click();
+  assert.match(ui.elements["challenge-error"].textContent, /price/i);
+  ui.remove();
+  await ui.click();
+  assert.match(ui.elements["challenge-result"].textContent, /Match/);
+});
+
+test("365 bars are accepted, adding a 366th is blocked, and removing re-enables Add", async () => {
+  const requests = [];
+  const ui = setup(async (url, options) => {
+    const payload = JSON.parse(options.body);
+    requests.push(payload);
+    return response(report({ decision_date: payload.case.bars[payload.case.decision_index].date }));
+  });
+  for (let i = 4; i <= 365; i += 1) {
+    ui.add();
+    fillAddedBar(ui, i);
+  }
+  const list = ui.elements["challenge-bars-list"];
+  assert.equal(ui.elements["add-challenge-bar"].disabled, true);
+  assert.equal(ui.elements["challenge-decision-day"].children.length, 365);
+  assert.match(ui.elements["challenge-bar-count"].textContent, /365 of 365/);
+  ui.add();
+  assert.equal(list.children.length, 365);
+  ui.change("challenge-decision-day", "364", "change");
+  await ui.click();
+  assert.equal(requests[0].case.bars.length, 365);
+  assert.equal(requests[0].case.decision_index, 364);
+  assert.match(ui.elements["challenge-result"].textContent, /Match/);
+  ui.remove();
+  assert.equal(ui.elements["add-challenge-bar"].disabled, false);
+  assert.equal(ui.elements["challenge-decision-day"].value, "363");
+  ui.add();
+  fillAddedBar(ui, 365);
+  list.append(list.children[0].cloneNode(true));
+  await ui.click();
+  assert.equal(requests.length, 1);
+  assert.match(ui.elements["challenge-error"].textContent, /365/);
+});
+
+test("adding and removing while a check runs invalidates even a restored case", async () => {
+  let finish;
+  let attempt = 0;
+  const ui = setup(() => ++attempt === 1 ? Promise.resolve(response())
+    : new Promise((resolve) => { finish = resolve; }));
+  await ui.click();
+  assert.match(ui.elements["challenge-result"].textContent, /Match/);
+  const pending = ui.click();
+  ui.add();
+  ui.remove();
+  finish(response());
+  await pending;
+  assert.doesNotMatch(ui.elements["challenge-result"].textContent, /Match/);
+  assert.equal(ui.elements["challenge-error"].textContent, "");
 });
 
 test("invalid dates, prices, decisions, positions and actions send no request", async () => {

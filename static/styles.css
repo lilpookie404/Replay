@@ -236,6 +236,10 @@ pre { padding: 15px 0; }
 .challenge-form { display: grid; gap: 22px; margin-top: 22px; }
 .challenge-bars, .challenge-bar { min-width: 0; margin: 0; padding: 0; border: 0; }
 .challenge-bars > legend { padding: 0; font-weight: 600; }
+.challenge-bars-list { max-height: min(60vh, 36rem); padding: 0 6px 6px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.challenge-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+.challenge-bar-actions .button { border-color: var(--line); background: var(--surface-deep); color: var(--silver); }
+.challenge-bar-actions .field-hint { margin: 0; }
 .challenge-bar { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
 .challenge-bar > legend { padding: 0 10px 0 0; color: var(--yellow); font: 11px/1.5 var(--mono); }
 .challenge-bar-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -301,6 +305,7 @@ dd { font: 600 clamp(1.4rem, 2.3vw, 2.2rem)/1.1 var(--body); font-variant-numeri
   .challenge-bar-fields > .field:first-child { grid-column: 1 / -1; }
   .challenge-fields { grid-template-columns: 1fr; }
   .challenge-actions { align-items: stretch; flex-direction: column; }
+  .challenge-bar-actions { align-items: stretch; flex-direction: column; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
   .metrics > div, .metrics > div:first-child { padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); }
 }

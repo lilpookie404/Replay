@@ -204,6 +204,14 @@ in the host-side test fixtures and compared with `run_challenge()`'s report:
 | Crossover | Buy on a fresh upward 2/3 SMA cross; sell on a fresh downward cross. | Upward cross: buy; downward cross: sell; already above without a new cross: hold; incomplete previous window: hold. |
 | Breakout | Buy above the prior three closes' maximum; sell below their minimum. | Above prior high: buy; below prior low: sell; equal to prior high: hold; short history: hold. |
 
+One additional Docker test uses `compare_challenge()` with deliberately wrong
+rules and reuses three hand-labeled hold cases: the streak rule buys after only
+two rises, the crossover rule buys while fast is already above slow without a
+new cross, and the breakout rule buys when the close equals the prior high.
+For each, the host asserts `expected_action` is `hold`, `reported_action` is
+`buy`, and `match` is `false`. All start in cash, so the reported buys are valid
+position actions and produce mismatches rather than sandbox failures.
+
 The expected labels remain outside the container. Rule source is never executed
 on the host, and these tests use neither OpenAI nor downloaded market prices.
 This is Stage 1 coverage of those particular fixtures and reported actions, not

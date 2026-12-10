@@ -3,7 +3,7 @@
 import unittest
 from textwrap import dedent
 
-from rule_challenge import run_challenge
+from rule_challenge import compare_challenge, run_challenge
 
 
 class RuleSandboxTests(unittest.TestCase):
@@ -118,6 +118,50 @@ class RuleSandboxTests(unittest.TestCase):
             ("equal high is not a breakout", [10, 12, 11, 12], "cash", "hold"),
             ("fewer than three prior closes", [10, 12, 11], "cash", "hold"),
         ])
+
+    def test_wrong_rules_report_mismatches_for_hand_labeled_hold_cases(self):
+        wrong_rules = [
+            ("streak buys after only two rises", [10, 11, 12], dedent("""\
+                def decide(history, position, entry_price):
+                    closes = [bar["Close"] for bar in history]
+                    if position == "cash" and len(closes) >= 3 and closes[-3] < closes[-2] < closes[-1]:
+                        return "buy"
+                    return "hold"
+                """)),
+            ("crossover buys while already above", [1, 2, 3, 4], dedent("""\
+                def decide(history, position, entry_price):
+                    closes = [bar["Close"] for bar in history]
+                    if len(closes) < 3:
+                        return "hold"
+                    fast = sum(closes[-2:]) / 2
+                    slow = sum(closes[-3:]) / 3
+                    if position == "cash" and fast > slow:
+                        return "buy"
+                    return "hold"
+                """)),
+            ("breakout buys at an equal high", [10, 12, 11, 12], dedent("""\
+                def decide(history, position, entry_price):
+                    if len(history) < 4:
+                        return "hold"
+                    prior = [bar["Close"] for bar in history[-4:-1]]
+                    if position == "cash" and history[-1]["Close"] >= max(prior):
+                        return "buy"
+                    return "hold"
+                """)),
+        ]
+        for name, closes, code in wrong_rules:
+            with self.subTest(case=name):
+                case = {
+                    "bars": [{"date": f"2025-01-{i:02d}", "Open": close, "Close": close}
+                             for i, close in enumerate(closes, start=1)],
+                    "decision_index": len(closes) - 1,
+                    "position": "cash",
+                    "expected_action": "hold",
+                }
+                result = compare_challenge(code, case)
+                self.assertEqual(result["expected_action"], "hold")
+                self.assertEqual(result["reported_action"], "buy")
+                self.assertIs(result["match"], False)
 
     def test_invalid_actions_fail(self):
         for value in ["'wait'", "None", "True", "['buy']", "{'action': 'buy'}"]:

@@ -302,3 +302,34 @@ retesting automatically; the user chooses Retest saved cases again.
 
 Run `node --test test_generate.js test_challenge.js` for the generation and
 challenge script tests. These use mocked requests without executing rule code.
+
+## Stage 2: hand-calculated next-open example
+
+Start in cash with $1,200 and zero shares, with no fees. An up day means
+Close > Open; a down day means Close < Open. At each daily close, buy on an
+up day while in cash, sell on a down day while long, and otherwise hold.
+Use only history through that close. A buy uses all available cash; a sell
+closes the entire position. Decisions fill at the next bar's Open, before
+that bar's close decision. A decision alone does not change cash or shares.
+
+| Day | Open / Close | Fill at Open | Decision at Close | Closing cash | Closing shares | Closing equity |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Day 1 | 100 / 100 | None | Hold: flat day, in cash | $1,200 | 0 | $1,200 |
+| Day 2 | 100 / 110 | None | Buy: up day, in cash | $1,200 | 0 | $1,200 |
+| Day 3 | 120 / 125 | Buy 10 shares at $120 | Hold: up day, already long | $0 | 10 | $1,250 |
+| Day 4 | 130 / 120 | None | Sell: down day, long | $0 | 10 | $1,200 |
+| Day 5 | 115 / 120 | Sell 10 shares at $115 | Buy: up day, in cash; cannot fill | $1,150 | 0 | $1,150 |
+
+The buy decided at Day 2 close fills at Day 3 Open: $1,200 / $120 = 10
+shares, with entry price $120 and no cash remaining. Day 3 closing equity
+is 10 × $125 = $1,250. The Day 4 sell decision leaves those shares held
+through that close, where equity is 10 × $120 = $1,200.
+
+The sell decided at Day 4 close fills at Day 5 Open: 10 × $115 = $1,150
+cash. The one completed round trip loses $50: 10 × ($115 − $120).
+Final equity is $1,150, a return of −$50 / $1,200 = −4.1667% (rounded).
+Day 5's buy signal has no next bar, so it cannot fill; the example ends
+in cash with zero shares, without inventing a fill at Day 5 close.
+
+This calculation fixes the example's expected behavior. The history runner's
+output format remains to be agreed before adding `test_rule_history.py`.

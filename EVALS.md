@@ -331,5 +331,9 @@ Final equity is $1,150, a return of −$50 / $1,200 = −4.1667% (rounded).
 Day 5's buy signal has no next bar, so it cannot fill; the example ends
 in cash with zero shares, without inventing a fill at Day 5 close.
 
-This calculation fixes the example's expected behavior. The history runner's
-output format remains to be agreed before adding `test_rule_history.py`.
+`rule_history.account_history()` now accounts for supplied decisions without
+executing generated code. It returns daily cash, whole shares, and closing equity,
+plus actual next-open fills. `test_rule_history.py` covers this calculation,
+leftover cash, impossible position actions, and numeric limits; unsupported
+arithmetic or non-finite monetary outputs raise a clear `ValueError`.
+Safely obtaining decisions from generated code remains a separate step.

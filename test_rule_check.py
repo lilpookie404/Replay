@@ -1,6 +1,7 @@
 """Real Docker tests: require the existing sandbox image; no host fallback."""
 
 import unittest
+from textwrap import dedent
 
 from rule_challenge import run_challenge
 
@@ -41,6 +42,82 @@ class RuleSandboxTests(unittest.TestCase):
                 case = {**self.case, "position": position, "entry_price": entry_price}
                 code = f"def decide(history, position, entry_price):\n    return {action!r}\n"
                 self.assertEqual(run_challenge(code, case), action)
+
+    def assert_reported_actions(self, code, cases):
+        for name, closes, position, expected in cases:
+            with self.subTest(case=name):
+                case = {
+                    "bars": [{"date": f"2025-01-{i:02d}", "Open": close, "Close": close}
+                             for i, close in enumerate(closes, start=1)],
+                    "decision_index": len(closes) - 1,
+                    "position": position,
+                    "expected_action": expected,
+                }
+                if position == "long":
+                    case["entry_price"] = closes[0]
+                self.assertEqual(run_challenge(code, case), expected)
+
+    def test_three_move_close_streak_reports_hand_labeled_actions(self):
+        code = dedent("""\
+            def decide(history, position, entry_price):
+                if len(history) < 4:
+                    return "hold"
+                closes = [bar["Close"] for bar in history[-4:]]
+                if position == "cash" and all(closes[i] > closes[i - 1] for i in range(1, 4)):
+                    return "buy"
+                if position == "long" and all(closes[i] < closes[i - 1] for i in range(1, 4)):
+                    return "sell"
+                return "hold"
+            """)
+        self.assert_reported_actions(code, [
+            ("three rises", [10, 11, 12, 13], "cash", "buy"),
+            ("three falls", [13, 12, 11, 10], "long", "sell"),
+            ("equal close breaks the streak", [10, 11, 11, 12], "cash", "hold"),
+            ("not enough moves", [10, 11, 12], "cash", "hold"),
+        ])
+
+    def test_two_three_sma_crossover_reports_hand_labeled_actions(self):
+        code = dedent("""\
+            def decide(history, position, entry_price):
+                if len(history) < 4:
+                    return "hold"
+                closes = [bar["Close"] for bar in history[-4:]]
+                previous_fast = sum(closes[1:3]) / 2
+                previous_slow = sum(closes[:3]) / 3
+                fast = sum(closes[2:]) / 2
+                slow = sum(closes[1:]) / 3
+                if position == "cash" and previous_fast <= previous_slow and fast > slow:
+                    return "buy"
+                if position == "long" and previous_fast >= previous_slow and fast < slow:
+                    return "sell"
+                return "hold"
+            """)
+        self.assert_reported_actions(code, [
+            ("fresh upward cross", [3, 2, 1, 4], "cash", "buy"),
+            ("fresh downward cross", [1, 2, 3, 0.5], "long", "sell"),
+            ("already above is not a new cross", [1, 2, 3, 4], "cash", "hold"),
+            ("no complete previous slow window", [1, 2, 3], "cash", "hold"),
+        ])
+
+    def test_three_close_breakout_reports_hand_labeled_actions(self):
+        code = dedent("""\
+            def decide(history, position, entry_price):
+                if len(history) < 4:
+                    return "hold"
+                prior = [bar["Close"] for bar in history[-4:-1]]
+                close = history[-1]["Close"]
+                if position == "cash" and close > max(prior):
+                    return "buy"
+                if position == "long" and close < min(prior):
+                    return "sell"
+                return "hold"
+            """)
+        self.assert_reported_actions(code, [
+            ("above prior high", [10, 12, 11, 13], "cash", "buy"),
+            ("below prior low", [10, 12, 11, 9], "long", "sell"),
+            ("equal high is not a breakout", [10, 12, 11, 12], "cash", "hold"),
+            ("fewer than three prior closes", [10, 12, 11], "cash", "hold"),
+        ])
 
     def test_invalid_actions_fail(self):
         for value in ["'wait'", "None", "True", "['buy']", "{'action': 'buy'}"]:

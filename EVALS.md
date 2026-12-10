@@ -194,6 +194,21 @@ Run `.venv/bin/python -m unittest test_rule_check` for the real Docker tests, or
 image are required; these execution tests do not silently skip. Other challenge
 tests inspect staged inputs with mocked Docker calls without executing code.
 
+`test_rule_check.py` also runs three hand-written rule families against twelve
+small, synthetic cases in real Docker. Expected actions are assigned explicitly
+in the host-side test fixtures and compared with `run_challenge()`'s report:
+
+| Rule family | Fixture rule | Hand-labeled cases |
+| --- | --- | --- |
+| Streak | Buy after three strictly rising close-to-close moves while in cash; sell after three falling moves while long. | Rising: buy; falling: sell; equal close breaks the streak: hold; short history: hold. |
+| Crossover | Buy on a fresh upward 2/3 SMA cross; sell on a fresh downward cross. | Upward cross: buy; downward cross: sell; already above without a new cross: hold; incomplete previous window: hold. |
+| Breakout | Buy above the prior three closes' maximum; sell below their minimum. | Above prior high: buy; below prior low: sell; equal to prior high: hold; short history: hold. |
+
+The expected labels remain outside the container. Rule source is never executed
+on the host, and these tests use neither OpenAI nor downloaded market prices.
+This is Stage 1 coverage of those particular fixtures and reported actions, not
+proof that every generated strategy is correct or that a rule is verified.
+
 This local prototype keeps arbitrary Python and accepts a well-formed reported
 action. Replay cannot prove how the rule produced it or that `decide()` returned
 normally. Generated code can write to its result file and exit with status zero;

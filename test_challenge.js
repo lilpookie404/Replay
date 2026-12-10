@@ -24,6 +24,8 @@ function memoryStorage() {
 }
 
 function setup(fetch, { ready = true, generation = false, crypto = webcrypto, storage = memoryStorage() } = {}) {
+  const downloads = [];
+  const objectURLs = new Map();
   function element(tagName = "div") {
     return {
       tagName, value: "", dataset: {}, disabled: false, attributes: {}, listeners: {}, children: [],
@@ -55,6 +57,9 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto, st
         return cloned;
       },
       focus() { this.focused = true; },
+      click() {
+        if (this.tagName === "a") downloads.push({ name: this.download, blob: objectURLs.get(this.href) });
+      },
     };
   }
   const elements = {};
@@ -64,6 +69,7 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto, st
     createElement: (tagName) => element(tagName), createTextNode: (textContent) => ({ textContent }),
   });
   const get = document.getElementById;
+  document.body = element("body");
   get("code-output").textContent = ready ? code : "# Your strategy code will appear here.";
   get("code-output").dataset.ready = String(ready);
   get("check-generated-rule").disabled = true;
@@ -93,7 +99,14 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto, st
   get("challenge-position").value = "cash";
   get("challenge-expected-action").value = "buy";
   get("results-status").textContent = "Keep SMA results";
-  const context = createContext({ document, fetch, crypto, TextEncoder, Event, localStorage: storage });
+  const context = createContext({
+    document, fetch, crypto, TextEncoder, Event, Blob, localStorage: storage,
+    URL: {
+      createObjectURL(blob) { const url = `blob:test/${objectURLs.size}`; objectURLs.set(url, blob); return url; },
+      revokeObjectURL(url) { objectURLs.delete(url); },
+    },
+    setTimeout(callback) { callback(); },
+  });
   if (generation) runInContext(readFileSync(`${__dirname}/static/generate.js`, "utf8"), context);
   runInContext(script, context);
   return {
@@ -103,6 +116,14 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto, st
     save: get("save-challenge-case").listeners.click,
     load: get("load-challenge-case").listeners.click,
     storage,
+    downloads,
+    exportCases: get("export-challenge-cases").listeners.click,
+    importFile(file) {
+      get("import-challenge-cases").files = file ? [file] : [];
+      const pending = get("import-challenge-cases").listeners.change();
+      get("challenge-form").dispatchEvent(new Event("change"));
+      return pending;
+    },
     change(id, value, type = "input") {
       get(id).value = value;
       get(id).dispatchEvent(new Event(type));
@@ -385,6 +406,154 @@ test("loading a case invalidates an in-flight comparison even if its values are 
   await pending;
   assert.doesNotMatch(ui.elements["challenge-result"].textContent, /Match/);
   assert.equal(ui.elements["challenge-error"].textContent, "");
+});
+
+test("JSON backup round trip exports every idea and merges once without code or results", async () => {
+  const source = setup(() => assert.fail("Backups must not send requests"));
+  for (const [idea, name] of [["Buy a breakout.", "Entry"], ["Buy a breakout.", "Hold"], ["Sell after a drop.", "Exit"]]) {
+    source.setIdea(idea);
+    source.change("challenge-case-name", name);
+    source.save();
+  }
+  source.setIdea("");
+  source.exportCases();
+  assert.equal(source.downloads.length, 1);
+  assert.equal(source.downloads[0].name, "replay-cases-v1.json");
+  assert.equal(source.downloads[0].blob.type, "application/json");
+  const exported = JSON.parse(await source.downloads[0].blob.text());
+  assert.deepEqual(exported, JSON.parse(source.storage.getItem(storageKey)));
+  assert.equal(exported.schema_version, 1);
+  assert.equal(exported.cases.length, 3);
+  for (const item of exported.cases) assert.deepEqual(Object.keys(item).sort(), ["case", "idea", "name"]);
+
+  const target = setup(() => assert.fail("Import must not send requests"));
+  target.change("challenge-case-name", "Existing");
+  target.save();
+  let writes = 0;
+  const setItem = target.storage.setItem;
+  target.storage.setItem = (...args) => { writes += 1; setItem(...args); };
+  await target.importFile(source.downloads[0].blob);
+  const merged = JSON.parse(target.storage.getItem(storageKey));
+  assert.equal(writes, 1);
+  assert.equal(merged.cases.length, 4);
+  assert.deepEqual(merged.cases.slice(1), exported.cases);
+  assert.match(target.elements["challenge-storage-status"].textContent, /Imported 3/);
+  assert.equal(target.elements["challenge-storage-error"].textContent, "");
+  target.change("saved-challenge-case", "Entry", "change");
+  target.load();
+  assert.equal(target.elements["challenge-expected-action"].value, "buy");
+});
+
+test("import rejects unsupported schema, invalid cases, unknown fields, and both kinds of duplicates atomically", async () => {
+  const source = setup(() => assert.fail("Backups must not send requests"));
+  source.change("challenge-case-name", "Imported");
+  source.save();
+  const valid = JSON.parse(source.storage.getItem(storageKey));
+  const inputs = [
+    ["{", /valid JSON/i],
+    [JSON.stringify({ ...valid, schema_version: 2 }), /version/i],
+    [JSON.stringify({ ...valid, code: "Never import code" }), /collection|fields/i],
+    [JSON.stringify({ ...valid, cases: [valid.cases[0], valid.cases[0]] }), /duplicate/i],
+    [JSON.stringify({ ...valid, cases: [{ ...valid.cases[0], name: "Existing" }] }), /duplicate/i],
+  ];
+  const invalid = JSON.parse(JSON.stringify(valid.cases[0]));
+  invalid.name = "Invalid second case";
+  invalid.case.bars[0].Close = 0;
+  inputs.push([JSON.stringify({ ...valid, cases: [valid.cases[0], invalid] }), /price/i]);
+  for (const [text, message] of inputs) {
+    const ui = setup(() => assert.fail("Import must not send requests"));
+    ui.change("challenge-case-name", "Existing");
+    ui.save();
+    const before = ui.storage.getItem(storageKey);
+    let writes = 0;
+    ui.storage.setItem = () => { writes += 1; assert.fail("Invalid imports must not write"); };
+    await ui.importFile(new Blob([text]));
+    assert.equal(writes, 0);
+    assert.equal(ui.storage.getItem(storageKey), before);
+    assert.match(ui.elements["challenge-storage-error"].textContent, message);
+    assert.equal(ui.elements["challenge-storage-status"].textContent, "");
+    assert.equal(ui.elements["import-challenge-cases"].disabled, false);
+  }
+});
+
+test("oversized or unreadable imports are rejected without a storage write", async () => {
+  for (const file of [
+    { size: 5 * 1024 * 1024 + 1, text() { assert.fail("Oversized files must not be read"); } },
+    { size: 10, text() { throw new Error("Private filename details"); } },
+  ]) {
+    const ui = setup(() => assert.fail("Import must not send requests"));
+    const before = ui.storage.getItem(storageKey);
+    let writes = 0;
+    ui.storage.setItem = () => { writes += 1; };
+    await ui.importFile(file);
+    assert.equal(writes, 0);
+    assert.equal(ui.storage.getItem(storageKey), before);
+    assert.match(ui.elements["challenge-storage-error"].textContent, /5 MiB|read.*backup/i);
+    assert.doesNotMatch(ui.elements["challenge-storage-error"].textContent, /Private filename/);
+    assert.equal(ui.elements["import-challenge-cases"].value, "");
+  }
+});
+
+test("the 5 MiB boundary is accepted and export refuses a larger, unrestorable backup", async () => {
+  const limit = 5 * 1024 * 1024;
+  const text = JSON.stringify({ schema_version: 1, cases: [] });
+  const ui = setup(() => assert.fail("Backups must not send requests"));
+  await ui.importFile(new Blob([text, " ".repeat(limit - text.length)]));
+  assert.equal(ui.elements["challenge-storage-error"].textContent, "");
+  assert.match(ui.elements["challenge-storage-status"].textContent, /Imported 0/);
+  ui.change("challenge-case-name", "Large idea");
+  ui.save();
+  const data = JSON.parse(ui.storage.getItem(storageKey));
+  data.cases[0].idea = "x".repeat(limit);
+  ui.storage.setItem(storageKey, JSON.stringify(data));
+  ui.exportCases();
+  assert.equal(ui.downloads.length, 0);
+  assert.match(ui.elements["challenge-storage-error"].textContent, /5 MiB/);
+});
+
+test("an import storage-full failure preserves existing cases without claiming success", async () => {
+  const source = setup(() => assert.fail("Backups must not send requests"));
+  source.change("challenge-case-name", "Imported");
+  source.save();
+  const target = setup(() => assert.fail("Import must not send requests"));
+  target.change("challenge-case-name", "Existing");
+  target.save();
+  const before = target.storage.getItem(storageKey);
+  let writes = 0;
+  target.storage.setItem = () => { writes += 1; throw new Error("Quota exceeded"); };
+  await target.importFile(new Blob([source.storage.getItem(storageKey)]));
+  assert.equal(writes, 1);
+  assert.equal(target.storage.getItem(storageKey), before);
+  assert.match(target.elements["challenge-storage-error"].textContent, /full or unavailable/);
+  assert.equal(target.elements["challenge-storage-status"].textContent, "");
+});
+
+test("import rereads storage after the file finishes reading and prevents duplicate imports", async () => {
+  const source = setup(() => assert.fail("Backups must not send requests"));
+  source.change("challenge-case-name", "Imported");
+  source.save();
+  let finish;
+  const target = setup(() => assert.fail("Import must not send requests"));
+  const pending = target.importFile({ size: 1000, text: () => new Promise((resolve) => { finish = resolve; }) });
+  assert.equal(target.elements["import-challenge-cases"].disabled, true);
+  await target.importFile({ size: 1, text() { assert.fail("Duplicate import must not read"); } });
+  target.change("challenge-case-name", "Saved while reading");
+  target.save();
+  finish(source.storage.getItem(storageKey));
+  await pending;
+  const cases = JSON.parse(target.storage.getItem(storageKey)).cases;
+  assert.deepEqual(cases.map((item) => item.name), ["Saved while reading", "Imported"]);
+});
+
+test("export refuses malformed stored data and contains a visible trading-idea disclosure", () => {
+  const storage = memoryStorage();
+  storage.setItem(storageKey, JSON.stringify({ schema_version: 1, cases: [], result: { match: true } }));
+  const ui = setup(() => assert.fail("Export must not send requests"), { storage });
+  ui.exportCases();
+  assert.equal(ui.downloads.length, 0);
+  assert.match(ui.elements["challenge-storage-error"].textContent, /malformed|schema/i);
+  const template = readFileSync(`${__dirname}/templates/index.html`, "utf8");
+  assert.match(template, /including trading idea text/);
 });
 
 test("adding and removing bars keeps labels, choices, and selected decision valid", async () => {

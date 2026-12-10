@@ -238,8 +238,23 @@ generated code and comparison results are never stored. Saved records and cases
 are validated before loading or writing. Malformed or unsupported data is left
 unchanged with a visible error. Unavailable or full storage also shows an error
 without claiming success. These cases are local to this browser and origin and
-can be lost when browser data is cleared. Export/import is not implemented yet;
-local saving is not a durable backup.
+can be lost when browser data is cleared; local saving is not a durable backup.
+
+Export cases downloads all saved ideas and cases as `replay-cases-v1.json`,
+using the same version 1 schema and validation as local storage. It includes
+trading idea text, as disclosed next to the controls, but no generated code or
+results. Keep a copy of the downloaded file outside browser storage.
+
+Import cases accepts a JSON file up to 5 MiB, checked before reading or parsing.
+Export uses the same size ceiling so it cannot produce an oversized backup that
+this UI refuses to restore. The import validates the complete incoming
+collection, rereads existing storage after loading the file, and validates the
+entire merged collection before one storage write. Unsupported schema versions,
+malformed JSON, invalid records or cases, and duplicate idea-and-name pairs
+(within the file or against existing storage) reject the entire import. Nothing
+is replaced, dropped, or partially imported. Read failures and storage-full
+failures show a visible error and leave existing cases unchanged. Backup and
+restore do not call an API, generate code, execute rules, or retest saved cases.
 
 Run `node --test test_generate.js test_challenge.js` for the generation and
 challenge script tests. These use mocked requests without executing rule code.

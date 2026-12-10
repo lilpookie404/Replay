@@ -15,10 +15,14 @@
   const loadCase = document.getElementById("load-challenge-case");
   const storageError = document.getElementById("challenge-storage-error");
   const storageStatus = document.getElementById("challenge-storage-status");
+  const exportCases = document.getElementById("export-challenge-cases");
+  const importCases = document.getElementById("import-challenge-cases");
   const STORAGE_KEY = "replay.challengeCases";
   const MAX_BARS = 365;
+  const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
   let revision = 0;
   let busy = false;
+  let importing = false;
 
   function readyCode() {
     return code.dataset.ready === "true" && code.textContent.trim() ? code.textContent : null;
@@ -129,7 +133,7 @@
       const i = index + 1;
       if (!hasFields(bar, ["date", "Open", "Close"])) throw new Error(`Bar ${i} has invalid fields.`);
       const day = bar.date;
-      const time = Date.parse(`${day}T00:00:00Z`);
+      const time = typeof day === "string" ? Date.parse(`${day}T00:00:00Z`) : NaN;
       if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")
           || !Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day) {
         throw new Error(`Bar ${i} needs a valid date (YYYY-MM-DD).`);
@@ -168,25 +172,37 @@
     }
     if (raw === null) return { schema_version: 1, cases: [] };
     try {
-      const data = JSON.parse(raw);
-      if (!hasFields(data, ["schema_version", "cases"]) || data.schema_version !== 1 || !Array.isArray(data.cases)) {
-        throw new Error();
-      }
-      const names = new Set();
-      for (const item of data.cases) {
-        if (!hasFields(item, ["idea", "name", "case"])
-            || typeof item.idea !== "string" || !item.idea.trim() || item.idea !== item.idea.trim()
-            || typeof item.name !== "string" || !item.name.trim() || item.name !== item.name.trim() || item.name.length > 100) {
-          throw new Error();
-        }
-        validateCase(item.case);
-        const key = JSON.stringify([item.idea, item.name]);
-        if (names.has(key)) throw new Error();
-        names.add(key);
-      }
-      return data;
+      return validateSavedCases(JSON.parse(raw));
     } catch {
       throw new Error("Saved cases are malformed or use an unsupported schema. Existing storage was not changed.");
+    }
+  }
+
+  function validateSavedCases(data) {
+    if (!hasFields(data, ["schema_version", "cases"]) || !Array.isArray(data.cases)) {
+      throw new Error("Case collection must contain only schema_version and a cases array.");
+    }
+    if (data.schema_version !== 1) throw new Error("Unsupported schema version. Use a version 1 case backup.");
+    const names = new Set();
+    for (const item of data.cases) {
+      if (!hasFields(item, ["idea", "name", "case"])
+          || typeof item.idea !== "string" || !item.idea.trim() || item.idea !== item.idea.trim()
+          || typeof item.name !== "string" || !item.name.trim() || item.name !== item.name.trim() || item.name.length > 100) {
+        throw new Error("Each saved case must contain only an idea, a name of 1–100 characters, and case data.");
+      }
+      validateCase(item.case);
+      const key = JSON.stringify([item.idea, item.name]);
+      if (names.has(key)) throw new Error("Duplicate idea-and-name pair. Case names must be unique within each idea.");
+      names.add(key);
+    }
+    return data;
+  }
+
+  function writeSavedCases(data) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      throw new Error("Could not save cases. Browser storage may be full or unavailable.");
     }
   }
 
@@ -208,6 +224,8 @@
 
   function refreshSavedCases() {
     saveCase.disabled = !currentIdea();
+    exportCases.disabled = importing;
+    importCases.disabled = importing;
     storageStatus.textContent = "";
     try {
       renderSavedCases(readSavedCases());
@@ -234,11 +252,7 @@
         throw new Error("A case with this name already exists for this idea. Choose a different name.");
       }
       data.cases.push({ idea, name, case: validated });
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        throw new Error("Could not save this case. Browser storage may be full or unavailable.");
-      }
+      writeSavedCases(data);
       renderSavedCases(data, name);
       storageStatus.textContent = `Saved “${name}” for this idea in this browser.`;
     } catch (invalid) {
@@ -272,6 +286,74 @@
       storageStatus.textContent = `Loaded “${item.name}” for this idea.`;
     } catch (invalid) {
       storageError.textContent = invalid.message;
+    }
+  });
+
+  exportCases.addEventListener("click", () => {
+    if (importing) return;
+    storageStatus.textContent = "";
+    storageError.textContent = "";
+    try {
+      const data = readSavedCases();
+      const file = new Blob([JSON.stringify(data) + "\n"], { type: "application/json" });
+      if (file.size > MAX_BACKUP_BYTES) throw new Error("Case backups support at most 5 MiB. No partial backup was created.");
+      try {
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "replay-cases-v1.json";
+        document.body.append(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 0);
+        }
+      } catch {
+        throw new Error("Could not download the case backup. Please try again.");
+      }
+      storageStatus.textContent = "Case backup download started. It includes trading idea text.";
+    } catch (invalid) {
+      storageError.textContent = invalid.message;
+    }
+  });
+
+  importCases.addEventListener("change", async () => {
+    const file = importCases.files?.[0];
+    if (!file || importing) return;
+    importing = true;
+    importCases.disabled = true;
+    exportCases.disabled = true;
+    storageStatus.textContent = "";
+    storageError.textContent = "";
+    try {
+      if (file.size > MAX_BACKUP_BYTES) throw new Error("Case backups support at most 5 MiB.");
+      let text;
+      try {
+        text = await file.text();
+      } catch {
+        throw new Error("Could not read the case backup. Please choose the file again.");
+      }
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error("The case backup must contain valid JSON.");
+      }
+      const incoming = validateSavedCases(data);
+      // Read after the asynchronous file load so intervening saves are retained.
+      const existing = readSavedCases();
+      const merged = validateSavedCases({ schema_version: 1, cases: [...existing.cases, ...incoming.cases] });
+      writeSavedCases(merged);
+      renderSavedCases(merged);
+      storageStatus.textContent = `Imported ${incoming.cases.length} cases. Existing cases were kept.`;
+    } catch (invalid) {
+      storageError.textContent = invalid.message;
+    } finally {
+      importing = false;
+      importCases.value = "";
+      importCases.disabled = false;
+      exportCases.disabled = false;
     }
   });
 

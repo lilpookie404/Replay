@@ -113,6 +113,14 @@
             <button id="load-challenge-case" class="button" type="button" disabled>Load case</button>
           </div>
           <p id="challenge-storage-hint" class="field-hint">Cases are grouped by the trading idea above and saved only in this browser. Clearing browser data can remove them.</p>
+          <div class="challenge-backup">
+            <button id="export-challenge-cases" class="button" type="button" disabled aria-describedby="challenge-backup-hint">Export cases</button>
+            <div class="field">
+              <label for="import-challenge-cases">Import cases (JSON, up to 5 MiB)</label>
+              <input id="import-challenge-cases" type="file" accept=".json,application/json" disabled aria-describedby="challenge-backup-hint">
+            </div>
+          </div>
+          <p id="challenge-backup-hint" class="field-hint">Export downloads all saved ideas and cases, including trading idea text. Keep the backup file somewhere safe. Import adds cases and rejects duplicate idea-and-name pairs.</p>
           <p id="challenge-storage-status" class="field-hint" role="status" aria-atomic="true"></p>
           <p id="challenge-storage-error" class="field-hint" role="alert" aria-atomic="true"></p>
         </div>

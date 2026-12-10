@@ -113,6 +113,13 @@
             <button id="load-challenge-case" class="button" type="button" disabled>Load case</button>
           </div>
           <p id="challenge-storage-hint" class="field-hint">Cases are grouped by the trading idea above and saved only in this browser. Clearing browser data can remove them.</p>
+          <div class="challenge-retest">
+            <button id="retest-saved-cases" class="button" type="button" disabled aria-describedby="retest-hint">Retest saved cases</button>
+            <p id="retest-hint" class="field-hint">Check every case saved for this idea against the current generated code. A pass means the reported action matched that case; it does not verify the strategy.</p>
+          </div>
+          <p id="retest-results" class="challenge-result" role="status" aria-live="polite" aria-atomic="true">No saved cases retested yet.</p>
+          <pre id="retest-mismatch" hidden></pre>
+          <p id="retest-error" class="field-hint" role="alert" aria-atomic="true"></p>
           <div class="challenge-backup">
             <button id="export-challenge-cases" class="button" type="button" disabled aria-describedby="challenge-backup-hint">Export cases</button>
             <div class="field">

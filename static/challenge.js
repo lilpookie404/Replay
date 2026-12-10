@@ -17,12 +17,19 @@
   const storageStatus = document.getElementById("challenge-storage-status");
   const exportCases = document.getElementById("export-challenge-cases");
   const importCases = document.getElementById("import-challenge-cases");
+  const retestButton = document.getElementById("retest-saved-cases");
+  const retestResults = document.getElementById("retest-results");
+  const retestMismatch = document.getElementById("retest-mismatch");
+  const retestError = document.getElementById("retest-error");
   const STORAGE_KEY = "replay.challengeCases";
   const MAX_BARS = 365;
   const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
   let revision = 0;
   let busy = false;
   let importing = false;
+  let retesting = false;
+  let savedCaseCount = 0;
+  let retestRevision = 0;
 
   function readyCode() {
     return code.dataset.ready === "true" && code.textContent.trim() ? code.textContent : null;
@@ -30,12 +37,16 @@
 
   function updateButton() {
     button.disabled = busy || !readyCode();
-    button.textContent = busy ? "Checking..." : "Check generated rule";
+    button.textContent = busy && !retesting ? "Checking..." : "Check generated rule";
+    retestButton.disabled = busy || !readyCode() || !savedCaseCount;
+    retestButton.textContent = retesting ? "Retesting..." : "Retest saved cases";
     availability.textContent = busy ? "Wait for the current check to finish."
       : readyCode() ? "Ready to check one synthetic case."
       : "Generate a strategy before checking this synthetic case.";
-    if (busy) button.setAttribute("aria-busy", "true");
+    if (busy && !retesting) button.setAttribute("aria-busy", "true");
     else button.removeAttribute("aria-busy");
+    if (retesting) retestButton.setAttribute("aria-busy", "true");
+    else retestButton.removeAttribute("aria-busy");
   }
 
   function invalidate() {
@@ -49,8 +60,10 @@
   form.addEventListener("change", invalidate);
   document.addEventListener("replay:code-changed", () => {
     invalidate();
+    clearRetest();
     refreshSavedCases();
   });
+  clearRetest();
   syncBars();
   updateButton();
   refreshSavedCases();
@@ -204,10 +217,12 @@
     } catch {
       throw new Error("Could not save cases. Browser storage may be full or unavailable.");
     }
+    clearRetest();
   }
 
   function renderSavedCases(data, selected = savedCase.value) {
     const cases = data.cases.filter((item) => item.idea === currentIdea());
+    savedCaseCount = cases.length;
     const placeholder = document.createElement("option");
     placeholder.value = "";
     placeholder.textContent = cases.length ? "Choose a saved case" : "No saved cases for this idea";
@@ -220,6 +235,7 @@
     savedCase.value = cases.some((item) => item.name === selected) ? selected : "";
     savedCase.disabled = !cases.length;
     loadCase.disabled = !savedCase.value;
+    updateButton();
   }
 
   function refreshSavedCases() {
@@ -357,6 +373,104 @@
     }
   });
 
+  function clearRetest() {
+    retestRevision += 1;
+    retestResults.textContent = "No saved cases retested yet.";
+    retestMismatch.textContent = "";
+    retestMismatch.hidden = true;
+    retestError.textContent = "";
+  }
+
+  async function hashCode(text) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function validateComparison(report, submittedCase, hash) {
+    const allowed = submittedCase.position === "cash" ? ["buy", "hold"] : ["sell", "hold"];
+    if (!report || report.expected_action !== submittedCase.expected_action
+        || !allowed.includes(report.reported_action) || typeof report.match !== "boolean"
+        || report.match !== (report.reported_action === report.expected_action)
+        || report.decision_date !== submittedCase.bars[submittedCase.decision_index].date
+        || report.code_sha256 !== hash) {
+      throw new Error("Invalid challenge comparison.");
+    }
+  }
+
+  retestButton.addEventListener("click", async () => {
+    const submittedCode = readyCode();
+    if (busy || !submittedCode) return;
+    clearRetest();
+    const idea = currentIdea();
+    let cases;
+    try {
+      if (new TextEncoder().encode(submittedCode).length > 64 * 1024) {
+        throw new Error("Rule code supports at most 64 KiB of UTF-8 text.");
+      }
+      cases = readSavedCases().cases.filter((item) => item.idea === idea);
+      if (!cases.length) throw new Error("Save at least one case for this idea before retesting.");
+    } catch (invalid) {
+      retestError.textContent = invalid.message;
+      return;
+    }
+    const submittedRevision = retestRevision;
+    const current = () => retestRevision === submittedRevision && currentIdea() === idea && readyCode() === submittedCode;
+    let checked = 0;
+    let passed = 0;
+    let mismatched = 0;
+    let errors = 0;
+    const progress = () => {
+      retestResults.textContent = `${checked === cases.length ? "Retest complete" : "Retesting"}: `
+        + `${checked} of ${cases.length} checked. ${passed} passed, ${mismatched} mismatched, `
+        + `${errors} ${errors === 1 ? "error" : "errors"}.`;
+    };
+    busy = true;
+    retesting = true;
+    updateButton();
+    progress();
+    try {
+      const hash = await hashCode(submittedCode);
+      for (const item of cases) {
+        if (!current()) return;
+        try {
+          const response = await fetch("/api/check-rule", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: submittedCode, case: item.case }),
+          });
+          const report = await response.json();
+          if (!current()) return;
+          if (!response.ok) throw new Error("Saved case check failed.");
+          validateComparison(report, item.case, hash);
+          if (report.match) passed += 1;
+          else {
+            mismatched += 1;
+            if (retestMismatch.hidden) {
+              retestMismatch.textContent = `First mismatch: ${item.name}\nDecision date: ${report.decision_date} (bar ${item.case.decision_index + 1})\n`
+                + `Expected action: ${report.expected_action}. Reported action: ${report.reported_action}.\n`
+                + "Saved bars (later bars excluded from rule input):\n"
+                + item.case.bars.map((bar, i) => `${i + 1}. ${bar.date} | Open ${bar.Open} | Close ${bar.Close}`).join("\n");
+              retestMismatch.hidden = false;
+            }
+          }
+        } catch {
+          if (!current()) return;
+          errors += 1;
+        }
+        checked += 1;
+        progress();
+      }
+    } catch {
+      if (current()) {
+        clearRetest();
+        retestError.textContent = "Could not start saved-case retesting. Please try again.";
+      }
+    } finally {
+      busy = false;
+      retesting = false;
+      updateButton();
+    }
+  });
+
   button.addEventListener("click", async () => {
     const submittedCode = readyCode();
     if (busy || !submittedCode) return;
@@ -391,17 +505,9 @@
           ? report.error : "Could not check the generated rule. Please try again.";
         return;
       }
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(submittedCode));
+      const hash = await hashCode(submittedCode);
       if (!current()) return;
-      const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      const allowed = submittedCase.position === "cash" ? ["buy", "hold"] : ["sell", "hold"];
-      if (!report || report.expected_action !== submittedCase.expected_action
-          || !allowed.includes(report.reported_action) || typeof report.match !== "boolean"
-          || report.match !== (report.reported_action === report.expected_action)
-          || report.decision_date !== submittedCase.bars[submittedCase.decision_index].date
-          || report.code_sha256 !== hash) {
-        throw new Error("Invalid challenge comparison.");
-      }
+      validateComparison(report, submittedCase, hash);
       result.textContent = `${report.match ? "Match" : "Mismatch"} for this case only. `
         + `Expected action: ${report.expected_action}. Reported action: ${report.reported_action}. `
         + `Decision date: ${report.decision_date}. Code SHA-256: ${hash.slice(0, 12)}.`;

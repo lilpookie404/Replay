@@ -115,6 +115,7 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto, st
     remove: get("remove-challenge-bar").listeners.click,
     save: get("save-challenge-case").listeners.click,
     load: get("load-challenge-case").listeners.click,
+    retest: get("retest-saved-cases").listeners.click,
     storage,
     downloads,
     exportCases: get("export-challenge-cases").listeners.click,
@@ -554,6 +555,211 @@ test("export refuses malformed stored data and contains a visible trading-idea d
   assert.match(ui.elements["challenge-storage-error"].textContent, /malformed|schema/i);
   const template = readFileSync(`${__dirname}/templates/index.html`, "utf8");
   assert.match(template, /including trading idea text/);
+});
+
+function saveCases(ui, names) {
+  for (const name of names) {
+    ui.change("challenge-case-name", name);
+    ui.save();
+  }
+}
+
+function comparisonFor(payload, action = payload.case.expected_action) {
+  return {
+    expected_action: payload.case.expected_action, reported_action: action,
+    match: action === payload.case.expected_action,
+    decision_date: payload.case.bars[payload.case.decision_index].date,
+    code_sha256: hash(payload.code),
+  };
+}
+
+test("saved cases retest sequentially, show progress, and block overlapping runs", async () => {
+  const requests = [];
+  const finishes = [];
+  let firstStarted;
+  let secondStarted;
+  const first = new Promise((resolve) => { firstStarted = resolve; });
+  const second = new Promise((resolve) => { secondStarted = resolve; });
+  const ui = setup((url, options) => {
+    assert.equal(url, "/api/check-rule");
+    requests.push(JSON.parse(options.body));
+    const pending = new Promise((resolve) => { finishes.push(resolve); });
+    (requests.length === 1 ? firstStarted : secondStarted)();
+    return pending;
+  });
+  assert.equal(ui.elements["retest-saved-cases"].disabled, true);
+  saveCases(ui, ["Entry", "Hold"]);
+  assert.equal(ui.elements["retest-saved-cases"].disabled, false);
+  const before = ui.storage.getItem(storageKey);
+  const pending = ui.retest();
+  await first;
+  await ui.retest();
+  await ui.click();
+  assert.equal(requests.length, 1);
+  assert.equal(ui.elements["retest-saved-cases"].disabled, true);
+  assert.match(ui.elements["retest-results"].textContent, /0 of 2/);
+  assert.deepEqual(Object.keys(requests[0]).sort(), ["case", "code"]);
+  assert.equal(requests[0].code, code);
+  finishes[0](response(comparisonFor(requests[0])));
+  await second;
+  assert.equal(requests.length, 2);
+  assert.match(ui.elements["retest-results"].textContent, /1 of 2.*1 pass.*0 mismatch.*0 error/);
+  finishes[1](response(comparisonFor(requests[1])));
+  await pending;
+  assert.match(ui.elements["retest-results"].textContent, /complete.*2 of 2.*2 pass.*0 mismatch.*0 error/i);
+  assert.equal(ui.storage.getItem(storageKey), before);
+  assert.equal(ui.elements["retest-saved-cases"].disabled, false);
+  assert.equal(ui.elements["results-status"].textContent, "Keep SMA results");
+});
+
+test("a retest shows only the first mismatch with its decision date and saved bars", async () => {
+  const ui = setup(async (url, options) => response(comparisonFor(JSON.parse(options.body), "hold")));
+  ui.change("challenge-bar-1-close", "111");
+  ui.change("challenge-decision-day", "2", "change");
+  saveCases(ui, ["First mismatch"]);
+  ui.change("challenge-bar-1-close", "222");
+  saveCases(ui, ["Second mismatch"]);
+  await ui.retest();
+  assert.match(ui.elements["retest-results"].textContent, /0 pass.*2 mismatch.*0 error/);
+  const detail = ui.elements["retest-mismatch"].textContent;
+  for (const text of ["First mismatch", "2025-01-06", "Expected action: buy", "Reported action: hold", "111", "2025-01-02"]) {
+    assert.ok(detail.includes(text), text);
+  }
+  assert.equal(detail.includes("Second mismatch"), false);
+  assert.equal(detail.includes("222"), false);
+  assert.equal(ui.elements["retest-mismatch"].hidden, false);
+});
+
+test("API, connection, and malformed-report failures count as errors while remaining cases continue", async () => {
+  for (const failure of [
+    async () => response({ error: "Private sandbox failure details" }, false),
+    async () => { throw new Error("Private connection details"); },
+    async () => response(report({ code_sha256: "0".repeat(64) })),
+  ]) {
+    let attempts = 0;
+    const ui = setup(async (url, options) => ++attempts === 1
+      ? failure() : response(comparisonFor(JSON.parse(options.body))));
+    saveCases(ui, ["Unavailable", "Matching"]);
+    await ui.retest();
+    assert.equal(attempts, 2);
+    assert.match(ui.elements["retest-results"].textContent, /complete.*1 pass.*0 mismatch.*1 error/i);
+    assert.doesNotMatch(ui.elements["retest-results"].textContent, /Private/);
+    assert.equal(ui.elements["retest-mismatch"].hidden, true);
+  }
+});
+
+test("regeneration retests the same saved cases against the new code without changing storage", async () => {
+  let generations = 0;
+  const checkedCodes = [];
+  const ui = setup(async (url, options) => {
+    if (url === "/api/generate") {
+      return response({ brief: "Buy.", explanation: "Buy.", code: code + ++generations });
+    }
+    const payload = JSON.parse(options.body);
+    checkedCodes.push(payload.code);
+    return response(comparisonFor(payload, generations === 1 ? "buy" : "hold"));
+  }, { generation: true, ready: false });
+  saveCases(ui, ["Entry", "Hold"]);
+  const before = ui.storage.getItem(storageKey);
+  await ui.elements["generate-strategy"].listeners.click();
+  await ui.retest();
+  assert.match(ui.elements["retest-results"].textContent, /2 pass.*0 mismatch/);
+  await ui.elements["generate-strategy"].listeners.click();
+  assert.equal(checkedCodes.length, 2);
+  assert.doesNotMatch(ui.elements["retest-results"].textContent, /2 pass/);
+  await ui.retest();
+  assert.deepEqual(checkedCodes, [code + "1", code + "1", code + "2", code + "2"]);
+  assert.match(ui.elements["retest-results"].textContent, /0 pass.*2 mismatch/);
+  assert.equal(ui.storage.getItem(storageKey), before);
+});
+
+test("idea or code changes hide partial counts and discard late retest responses", async () => {
+  for (const [edit, lateSuccess] of [
+    [(ui) => ui.setCode(code), true], [(ui) => ui.setCode(code), false],
+    [(ui) => ui.setIdea("Another idea"), true], [(ui) => ui.setIdea("Another idea"), false],
+  ]) {
+    let attempts = 0;
+    let finish;
+    let latePayload;
+    let secondStarted;
+    const second = new Promise((resolve) => { secondStarted = resolve; });
+    const ui = setup((url, options) => {
+      if (++attempts === 1) return Promise.resolve(response(comparisonFor(JSON.parse(options.body))));
+      latePayload = JSON.parse(options.body);
+      secondStarted();
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    saveCases(ui, ["First", "Second", "Never sent"]);
+    const pending = ui.retest();
+    await second;
+    assert.match(ui.elements["retest-results"].textContent, /1 pass/);
+    edit(ui);
+    finish(lateSuccess ? response(comparisonFor(latePayload)) : response({ error: "Stale failure" }, false));
+    await pending;
+    assert.equal(attempts, 2);
+    assert.doesNotMatch(ui.elements["retest-results"].textContent, /1 pass|Stale/);
+    assert.equal(ui.elements["retest-error"].textContent, "");
+    assert.equal(ui.elements["retest-mismatch"].hidden, true);
+  }
+});
+
+test("saving another case clears a running snapshot and stops its remaining requests", async () => {
+  let finish;
+  let payload;
+  let started;
+  const checking = new Promise((resolve) => { started = resolve; });
+  let requests = 0;
+  const ui = setup((url, options) => {
+    requests += 1;
+    payload = JSON.parse(options.body);
+    started();
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  saveCases(ui, ["First", "Second"]);
+  const pending = ui.retest();
+  await checking;
+  saveCases(ui, ["Added during retest"]);
+  finish(response(comparisonFor(payload)));
+  await pending;
+  assert.equal(requests, 1);
+  assert.equal(JSON.parse(ui.storage.getItem(storageKey)).cases.length, 3);
+  assert.doesNotMatch(ui.elements["retest-results"].textContent, /1 pass/);
+  assert.equal(ui.elements["retest-error"].textContent, "");
+});
+
+test("retesting excludes other ideas and rejects missing code or unreadable saved data before requests", async () => {
+  let attempts = 0;
+  const ui = setup(async (url, options) => {
+    attempts += 1;
+    return response(comparisonFor(JSON.parse(options.body)));
+  });
+  saveCases(ui, ["Here"]);
+  ui.setIdea("Another idea");
+  saveCases(ui, ["Elsewhere"]);
+  ui.setIdea("Buy a breakout.");
+  await ui.retest();
+  assert.equal(attempts, 0);
+  ui.setCode(code);
+  await ui.retest();
+  assert.equal(attempts, 1);
+  ui.storage.setItem(storageKey, "{");
+  await ui.retest();
+  assert.equal(attempts, 1);
+  assert.match(ui.elements["retest-error"].textContent, /saved cases.*malformed/i);
+});
+
+test("a code hash failure restores controls without claiming a retest is still running", async () => {
+  let requests = 0;
+  const crypto = { subtle: { digest: async () => { throw new Error("Private crypto details"); } } };
+  const ui = setup(() => { requests += 1; }, { crypto });
+  saveCases(ui, ["Entry"]);
+  await ui.retest();
+  assert.equal(requests, 0);
+  assert.doesNotMatch(ui.elements["retest-results"].textContent, /Retesting:/);
+  assert.match(ui.elements["retest-error"].textContent, /Could not start/);
+  assert.doesNotMatch(ui.elements["retest-error"].textContent, /Private crypto/);
+  assert.equal(ui.elements["retest-saved-cases"].disabled, false);
+  assert.equal(ui.elements["retest-saved-cases"].attributes["aria-busy"], undefined);
 });
 
 test("adding and removing bars keeps labels, choices, and selected decision valid", async () => {

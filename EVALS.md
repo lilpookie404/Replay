@@ -256,5 +256,26 @@ is replaced, dropped, or partially imported. Read failures and storage-full
 failures show a visible error and leave existing cases unchanged. Backup and
 restore do not call an API, generate code, execute rules, or retest saved cases.
 
+Retest saved cases takes a snapshot of every saved case under the current idea
+and checks each against the current generated code through `/api/check-rule`,
+one request at a time. It requires ready generated code and at least one saved
+case. Single-case checks and retesting cannot overlap. Each response must have
+the expected label, valid reported action, matching decision date, consistent
+match flag, and the full SHA-256 hash of the submitted code.
+
+The page shows completed/total progress and pass, mismatch, and error counts.
+API failures, connection failures, and invalid reports count as errors; remaining
+cases still run. The first mismatch includes its saved name, expected/reported
+actions, decision date, and saved bars, including a note that later bars remain
+excluded from rule input. A pass means only that the code reported the expected
+action for that case; the strategy is not verified.
+
+Changing the idea, starting or completing another generation, or changing the
+saved collection clears the temporary results and stops further requests from
+the old run. An in-flight request may finish, but its stale response is ignored.
+Editing the unsaved form does not change the saved snapshot. Retest results and
+code are never written into saved cases or backups. Regeneration does not start
+retesting automatically; the user chooses Retest saved cases again.
+
 Run `node --test test_generate.js test_challenge.js` for the generation and
 challenge script tests. These use mocked requests without executing rule code.

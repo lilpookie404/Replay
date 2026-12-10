@@ -99,6 +99,23 @@
       </div>
       <p class="field-hint" id="challenge-hint">Use invented daily prices to describe one case. Only bars through the decision day are used to check the generated rule.</p>
       <div id="challenge-form" class="challenge-form" role="form" aria-labelledby="challenge-title" aria-describedby="challenge-hint">
+        <div>
+          <div class="challenge-storage">
+            <div class="field">
+              <label for="challenge-case-name">Case name</label>
+              <input id="challenge-case-name" name="case_name" type="text" maxlength="100" placeholder="e.g. Entry after a rise" aria-describedby="challenge-storage-hint">
+            </div>
+            <button id="save-challenge-case" class="button" type="button" disabled>Save case</button>
+            <div class="field">
+              <label for="saved-challenge-case">Saved cases for this idea</label>
+              <select id="saved-challenge-case" disabled aria-describedby="challenge-storage-hint"><option value="">No saved cases for this idea</option></select>
+            </div>
+            <button id="load-challenge-case" class="button" type="button" disabled>Load case</button>
+          </div>
+          <p id="challenge-storage-hint" class="field-hint">Cases are grouped by the trading idea above and saved only in this browser. Clearing browser data can remove them.</p>
+          <p id="challenge-storage-status" class="field-hint" role="status" aria-atomic="true"></p>
+          <p id="challenge-storage-error" class="field-hint" role="alert" aria-atomic="true"></p>
+        </div>
         <fieldset class="challenge-bars">
           <legend>Synthetic daily bars</legend>
           <p class="field-hint" id="challenge-bars-hint">Use 1 to 365 bars. Keep dates in order, oldest first. Open and Close must be positive prices.</p>

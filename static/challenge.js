@@ -9,6 +9,13 @@
   const addBar = document.getElementById("add-challenge-bar");
   const removeBar = document.getElementById("remove-challenge-bar");
   const decisionDay = document.getElementById("challenge-decision-day");
+  const caseName = document.getElementById("challenge-case-name");
+  const saveCase = document.getElementById("save-challenge-case");
+  const savedCase = document.getElementById("saved-challenge-case");
+  const loadCase = document.getElementById("load-challenge-case");
+  const storageError = document.getElementById("challenge-storage-error");
+  const storageStatus = document.getElementById("challenge-storage-status");
+  const STORAGE_KEY = "replay.challengeCases";
   const MAX_BARS = 365;
   let revision = 0;
   let busy = false;
@@ -36,9 +43,13 @@
 
   form.addEventListener("input", invalidate);
   form.addEventListener("change", invalidate);
-  document.addEventListener("replay:code-changed", invalidate);
+  document.addEventListener("replay:code-changed", () => {
+    invalidate();
+    refreshSavedCases();
+  });
   syncBars();
   updateButton();
+  refreshSavedCases();
 
   function syncBars() {
     const selected = Number(decisionDay.value);
@@ -55,9 +66,7 @@
     document.getElementById("challenge-bar-count").textContent = `${count} of ${MAX_BARS} bars`;
   }
 
-  addBar.addEventListener("click", () => {
-    if (barList.children.length >= MAX_BARS) return;
-    const number = barList.children.length + 1;
+  function createBar(number) {
     const row = barList.children[0].cloneNode(true);
     row.querySelector("legend").textContent = `Bar ${number}`;
     const labels = row.querySelectorAll("label");
@@ -68,6 +77,12 @@
       input.value = "";
       labels[i].htmlFor = input.id;
     });
+    return row;
+  }
+
+  addBar.addEventListener("click", () => {
+    if (barList.children.length >= MAX_BARS) return;
+    const row = createBar(barList.children.length + 1);
     barList.append(row);
     syncBars();
     invalidate();
@@ -83,44 +98,182 @@
 
   function readCase() {
     const rows = Array.from(barList.children);
-    if (rows.length < 1 || rows.length > MAX_BARS) throw new Error(`Use 1 to ${MAX_BARS} synthetic bars.`);
-    const bars = rows.map((row, index) => {
+    const entry = document.getElementById("challenge-entry-price");
+    const decision = decisionDay.value;
+    return validateCase({
+      bars: rows.map((row) => {
+        const [day, open, close] = row.querySelectorAll("input");
+        return { date: day.value, Open: open.valueAsNumber, Close: close.valueAsNumber };
+      }),
+      decision_index: /^(0|[1-9]\d*)$/.test(decision) ? Number(decision) : NaN,
+      position: document.getElementById("challenge-position").value,
+      entry_price: entry.value.trim() ? entry.valueAsNumber : null,
+      expected_action: document.getElementById("challenge-expected-action").value,
+    });
+  }
+
+  function hasFields(value, fields) {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      && Object.keys(value).length === fields.length && fields.every((field) => Object.hasOwn(value, field));
+  }
+
+  function validateCase(value) {
+    if (!hasFields(value, ["bars", "decision_index", "position", "entry_price", "expected_action"])) {
+      throw new Error("Invalid case fields.");
+    }
+    const { bars, decision_index: decision, position, entry_price: entryPrice, expected_action: expected } = value;
+    if (!Array.isArray(bars) || bars.length < 1 || bars.length > MAX_BARS) {
+      throw new Error(`Use 1 to ${MAX_BARS} synthetic bars.`);
+    }
+    bars.forEach((bar, index) => {
       const i = index + 1;
-      const [dateInput, openInput, closeInput] = row.querySelectorAll("input");
-      const day = dateInput.value;
+      if (!hasFields(bar, ["date", "Open", "Close"])) throw new Error(`Bar ${i} has invalid fields.`);
+      const day = bar.date;
       const time = Date.parse(`${day}T00:00:00Z`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")
+      if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")
           || !Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day) {
         throw new Error(`Bar ${i} needs a valid date (YYYY-MM-DD).`);
       }
-      const Open = openInput.valueAsNumber;
-      const Close = closeInput.valueAsNumber;
-      if (![Open, Close].every((price) => Number.isFinite(price) && price > 0)) {
+      if (![bar.Open, bar.Close].every((price) => Number.isFinite(price) && price > 0)) {
         throw new Error(`Bar ${i} Open and Close must be positive finite prices.`);
       }
-      return { date: day, Open, Close };
     });
     if (bars.some((bar, i) => i > 0 && bar.date <= bars[i - 1].date)) {
       throw new Error("Bar dates must be unique and ordered from oldest to newest.");
     }
-    const decision = decisionDay.value;
-    if (!/^(0|[1-9]\d*)$/.test(decision) || Number(decision) >= bars.length) {
+    if (!Number.isInteger(decision) || decision < 0 || decision >= bars.length) {
       throw new Error("Choose a decision day from the displayed bars.");
     }
-    const position = document.getElementById("challenge-position").value;
     if (!["cash", "long"].includes(position)) throw new Error("Choose cash or long as the starting position.");
-    const entry = document.getElementById("challenge-entry-price");
-    const entryPrice = position === "long" ? entry.valueAsNumber : null;
-    if ((position === "cash" && entry.value.trim())
+    if ((position === "cash" && entryPrice !== null)
         || (position === "long" && (!Number.isFinite(entryPrice) || entryPrice <= 0))) {
       throw new Error("Leave entry price blank in cash; enter a positive finite price when long.");
     }
-    const expected = document.getElementById("challenge-expected-action").value;
     if (!(position === "cash" ? ["buy", "hold"] : ["sell", "hold"]).includes(expected)) {
       throw new Error("Expected action must be buy or hold in cash, or sell or hold when long.");
     }
-    return { bars, decision_index: Number(decision), position, entry_price: entryPrice, expected_action: expected };
+    return value;
   }
+
+  function currentIdea() {
+    return document.getElementById("idea").value.trim();
+  }
+
+  function readSavedCases() {
+    let raw;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      throw new Error("Browser storage is unavailable. Saved cases could not be read.");
+    }
+    if (raw === null) return { schema_version: 1, cases: [] };
+    try {
+      const data = JSON.parse(raw);
+      if (!hasFields(data, ["schema_version", "cases"]) || data.schema_version !== 1 || !Array.isArray(data.cases)) {
+        throw new Error();
+      }
+      const names = new Set();
+      for (const item of data.cases) {
+        if (!hasFields(item, ["idea", "name", "case"])
+            || typeof item.idea !== "string" || !item.idea.trim() || item.idea !== item.idea.trim()
+            || typeof item.name !== "string" || !item.name.trim() || item.name !== item.name.trim() || item.name.length > 100) {
+          throw new Error();
+        }
+        validateCase(item.case);
+        const key = JSON.stringify([item.idea, item.name]);
+        if (names.has(key)) throw new Error();
+        names.add(key);
+      }
+      return data;
+    } catch {
+      throw new Error("Saved cases are malformed or use an unsupported schema. Existing storage was not changed.");
+    }
+  }
+
+  function renderSavedCases(data, selected = savedCase.value) {
+    const cases = data.cases.filter((item) => item.idea === currentIdea());
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = cases.length ? "Choose a saved case" : "No saved cases for this idea";
+    savedCase.replaceChildren(placeholder, ...cases.map((item) => {
+      const option = document.createElement("option");
+      option.value = item.name;
+      option.textContent = item.name;
+      return option;
+    }));
+    savedCase.value = cases.some((item) => item.name === selected) ? selected : "";
+    savedCase.disabled = !cases.length;
+    loadCase.disabled = !savedCase.value;
+  }
+
+  function refreshSavedCases() {
+    saveCase.disabled = !currentIdea();
+    storageStatus.textContent = "";
+    try {
+      renderSavedCases(readSavedCases());
+      storageError.textContent = "";
+    } catch (invalid) {
+      renderSavedCases({ cases: [] });
+      storageError.textContent = invalid.message;
+    }
+  }
+
+  savedCase.addEventListener("change", () => { loadCase.disabled = !savedCase.value; });
+
+  saveCase.addEventListener("click", () => {
+    storageStatus.textContent = "";
+    storageError.textContent = "";
+    try {
+      const idea = currentIdea();
+      const name = caseName.value.trim();
+      if (!idea) throw new Error("Enter a trading idea before saving a case.");
+      if (!name || name.length > 100) throw new Error("Enter a case name of 1 to 100 characters.");
+      const validated = readCase();
+      const data = readSavedCases();
+      if (data.cases.some((item) => item.idea === idea && item.name === name)) {
+        throw new Error("A case with this name already exists for this idea. Choose a different name.");
+      }
+      data.cases.push({ idea, name, case: validated });
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      } catch {
+        throw new Error("Could not save this case. Browser storage may be full or unavailable.");
+      }
+      renderSavedCases(data, name);
+      storageStatus.textContent = `Saved “${name}” for this idea in this browser.`;
+    } catch (invalid) {
+      storageError.textContent = invalid.message;
+    }
+  });
+
+  loadCase.addEventListener("click", () => {
+    invalidate();
+    storageStatus.textContent = "";
+    storageError.textContent = "";
+    try {
+      const data = readSavedCases();
+      const item = data.cases.find((saved) => saved.idea === currentIdea() && saved.name === savedCase.value);
+      if (!item) throw new Error("Choose a saved case for this idea.");
+      const rows = item.case.bars.map((bar, i) => {
+        const row = createBar(i + 1);
+        row.querySelectorAll("input").forEach((input, j) => {
+          input.value = String([bar.date, bar.Open, bar.Close][j]);
+        });
+        return row;
+      });
+      barList.replaceChildren(...rows);
+      syncBars();
+      decisionDay.value = String(item.case.decision_index);
+      document.getElementById("challenge-position").value = item.case.position;
+      document.getElementById("challenge-entry-price").value = item.case.entry_price === null ? "" : String(item.case.entry_price);
+      document.getElementById("challenge-expected-action").value = item.case.expected_action;
+      caseName.value = item.name;
+      renderSavedCases(data, item.name);
+      storageStatus.textContent = `Loaded “${item.name}” for this idea.`;
+    } catch (invalid) {
+      storageError.textContent = invalid.message;
+    }
+  });
 
   button.addEventListener("click", async () => {
     const submittedCode = readyCode();

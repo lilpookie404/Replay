@@ -12,8 +12,18 @@ const report = (changes = {}) => ({
   decision_date: "2025-01-03", code_sha256: hash(code), ...changes,
 });
 const response = (data = report(), ok = true) => ({ ok, json: async () => data });
+const storageKey = "replay.challengeCases";
 
-function setup(fetch, { ready = true, generation = false, crypto = webcrypto } = {}) {
+function memoryStorage() {
+  const values = new Map();
+  return {
+    values,
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { values.set(key, value); },
+  };
+}
+
+function setup(fetch, { ready = true, generation = false, crypto = webcrypto, storage = memoryStorage() } = {}) {
   function element(tagName = "div") {
     return {
       tagName, value: "", dataset: {}, disabled: false, attributes: {}, listeners: {}, children: [],
@@ -83,16 +93,25 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto } =
   get("challenge-position").value = "cash";
   get("challenge-expected-action").value = "buy";
   get("results-status").textContent = "Keep SMA results";
-  const context = createContext({ document, fetch, crypto, TextEncoder, Event });
+  const context = createContext({ document, fetch, crypto, TextEncoder, Event, localStorage: storage });
   if (generation) runInContext(readFileSync(`${__dirname}/static/generate.js`, "utf8"), context);
   runInContext(script, context);
   return {
     elements, click: get("check-generated-rule").listeners.click,
     add: get("add-challenge-bar").listeners.click,
     remove: get("remove-challenge-bar").listeners.click,
+    save: get("save-challenge-case").listeners.click,
+    load: get("load-challenge-case").listeners.click,
+    storage,
     change(id, value, type = "input") {
       get(id).value = value;
+      get(id).dispatchEvent(new Event(type));
       get("challenge-form").dispatchEvent(new Event(type));
+    },
+    setIdea(value) {
+      get("idea").value = value;
+      get("code-output").dataset.ready = "false";
+      document.dispatchEvent(new Event("replay:code-changed"));
     },
     setCode(text, isReady = true) {
       get("code-output").textContent = text;
@@ -105,6 +124,9 @@ function setup(fetch, { ready = true, generation = false, crypto = webcrypto } =
 test("challenge script loads after generation and placeholder code can never be sent", async () => {
   const template = readFileSync(`${__dirname}/templates/index.html`, "utf8");
   assert.ok(template.indexOf("generate.js") < template.indexOf("challenge.js"));
+  for (const id of ["challenge-case-name", "save-challenge-case", "saved-challenge-case", "load-challenge-case", "challenge-storage-error"]) {
+    assert.ok(template.includes(`id="${id}"`));
+  }
   const { elements, click, setCode } = setup(() => assert.fail("No generated code is ready"), { ready: false });
   assert.equal(elements["check-generated-rule"].disabled, true);
   await click();
@@ -181,6 +203,189 @@ function fillAddedBar(ui, number) {
   ui.change(`challenge-bar-${number}-close`, "101");
   return day;
 }
+
+test("saving stores only version, idea, name, and validated case without generating or checking code", () => {
+  const ui = setup(() => assert.fail("Saving must not send a request"), { ready: false });
+  ui.change("challenge-case-name", "  Entry signal  ");
+  ui.save();
+  const saved = JSON.parse(ui.storage.getItem(storageKey));
+  assert.deepEqual(Object.keys(saved).sort(), ["cases", "schema_version"]);
+  assert.equal(saved.schema_version, 1);
+  assert.deepEqual(saved.cases, [{
+    idea: "Buy a breakout.", name: "Entry signal", case: {
+      bars: [
+        { date: "2025-01-02", Open: 100, Close: 101 },
+        { date: "2025-01-03", Open: 102, Close: 103 },
+        { date: "2025-01-06", Open: 104, Close: 105 },
+      ], decision_index: 1, position: "cash", entry_price: null, expected_action: "buy",
+    },
+  }]);
+  assert.match(ui.elements["challenge-storage-status"].textContent, /Saved/);
+  assert.equal(ui.elements["challenge-storage-error"].textContent, "");
+  assert.equal(ui.elements["saved-challenge-case"].value, "Entry signal");
+});
+
+test("reloading restores saved bars and every decision field and clears an old match", async () => {
+  const storage = memoryStorage();
+  const original = setup(() => assert.fail("Saving must not check"), { storage });
+  original.add();
+  fillAddedBar(original, 4);
+  original.change("challenge-decision-day", "3", "change");
+  original.change("challenge-position", "long", "change");
+  original.change("challenge-entry-price", "99.5");
+  original.change("challenge-expected-action", "sell", "change");
+  original.change("challenge-case-name", "Exit case");
+  original.save();
+  const ui = setup(async () => response(), { storage });
+  await ui.click();
+  assert.match(ui.elements["challenge-result"].textContent, /Match/);
+  ui.change("saved-challenge-case", "Exit case", "change");
+  assert.equal(ui.elements["load-challenge-case"].disabled, false);
+  ui.load();
+  assert.equal(ui.elements["challenge-bars-list"].children.length, 4);
+  const last = ui.elements["challenge-bars-list"].lastElementChild.querySelectorAll("input");
+  assert.deepEqual(last.map((input) => input.value), ["2025-01-07", "100", "101"]);
+  assert.equal(ui.elements["challenge-decision-day"].value, "3");
+  assert.equal(ui.elements["challenge-position"].value, "long");
+  assert.equal(ui.elements["challenge-entry-price"].value, "99.5");
+  assert.equal(ui.elements["challenge-expected-action"].value, "sell");
+  assert.equal(ui.elements["challenge-case-name"].value, "Exit case");
+  assert.doesNotMatch(ui.elements["challenge-result"].textContent, /Match/);
+  assert.match(ui.elements["challenge-storage-status"].textContent, /Loaded/);
+});
+
+test("multiple cases stay separate by idea and duplicate trimmed names never overwrite", () => {
+  const ui = setup(() => assert.fail("Storage must not send requests"));
+  for (const name of ["Entry", "Hold"]) {
+    ui.change("challenge-case-name", name);
+    ui.save();
+  }
+  const before = ui.storage.getItem(storageKey);
+  ui.change("challenge-case-name", " Entry ");
+  ui.change("challenge-bar-1-close", "500");
+  ui.save();
+  assert.match(ui.elements["challenge-storage-error"].textContent, /already exists/i);
+  assert.equal(ui.storage.getItem(storageKey), before);
+  ui.setIdea("Sell after a drop.");
+  assert.equal(ui.elements["saved-challenge-case"].children.length, 1);
+  ui.change("challenge-case-name", "Entry");
+  ui.save();
+  assert.equal(JSON.parse(ui.storage.getItem(storageKey)).cases.length, 3);
+  ui.setIdea("  Buy a breakout.  ");
+  assert.deepEqual(ui.elements["saved-challenge-case"].children.slice(1).map((option) => option.value), ["Entry", "Hold"]);
+});
+
+test("regeneration and generation failure keep saved cases without writing code or results", async () => {
+  let attempt = 0;
+  const ui = setup(async (url) => {
+    assert.equal(url, "/api/generate");
+    return ++attempt <= 2 ? response({ brief: "Buy.", explanation: "Buy.", code: code + attempt })
+      : response({ error: "Generation failed" }, false);
+  }, { generation: true, ready: false });
+  ui.change("challenge-case-name", "Kept case");
+  ui.save();
+  const saved = ui.storage.getItem(storageKey);
+  for (let i = 0; i < 3; i += 1) {
+    await ui.elements["generate-strategy"].listeners.click();
+    assert.equal(ui.storage.getItem(storageKey), saved);
+    assert.equal(ui.elements["saved-challenge-case"].children[1].value, "Kept case");
+  }
+});
+
+test("saving requires a name, an idea, and a valid case", () => {
+  const ui = setup(() => assert.fail("Invalid saves must not send requests"));
+  ui.save();
+  assert.match(ui.elements["challenge-storage-error"].textContent, /name/i);
+  ui.change("challenge-case-name", "Invalid");
+  ui.change("challenge-bar-1-date", "2025-02-30");
+  ui.save();
+  assert.match(ui.elements["challenge-storage-error"].textContent, /date/i);
+  ui.setIdea(" ");
+  ui.save();
+  assert.match(ui.elements["challenge-storage-error"].textContent, /idea/i);
+  assert.equal(ui.storage.values.size, 0);
+});
+
+test("missing, denied, or full browser storage shows a visible error without false success", () => {
+  for (const storage of [null, { getItem() { throw new Error("Private storage details"); } }, {
+    getItem() { return null; }, setItem() { throw new Error("Quota exceeded"); },
+  }]) {
+    const ui = setup(() => assert.fail("Storage failures must not send requests"), { storage });
+    ui.change("challenge-case-name", "Case");
+    ui.save();
+    assert.match(ui.elements["challenge-storage-error"].textContent, /storage.*(unavailable|full)/i);
+    assert.equal(ui.elements["challenge-storage-status"].textContent, "");
+    assert.doesNotMatch(ui.elements["challenge-storage-error"].textContent, /Private storage details|Quota exceeded/);
+  }
+});
+
+test("storage failures after saving preserve existing data and do not claim a save or load", () => {
+  const storage = memoryStorage();
+  const ui = setup(() => assert.fail("Storage must not send requests"), { storage });
+  ui.change("challenge-case-name", "Original");
+  ui.save();
+  const original = storage.getItem(storageKey);
+  storage.setItem = () => { throw new Error("Quota exceeded"); };
+  ui.change("challenge-case-name", "New case");
+  ui.save();
+  assert.equal(storage.getItem(storageKey), original);
+  assert.match(ui.elements["challenge-storage-error"].textContent, /full or unavailable/);
+  assert.equal(ui.elements["challenge-storage-status"].textContent, "");
+  ui.change("challenge-bar-1-close", "200");
+  storage.getItem = () => { throw new Error("Read denied"); };
+  ui.load();
+  assert.equal(ui.elements["challenge-bar-1-close"].value, "200");
+  assert.match(ui.elements["challenge-storage-error"].textContent, /storage is unavailable/i);
+  assert.equal(ui.elements["challenge-storage-status"].textContent, "");
+});
+
+test("malformed saved data is neither loaded nor overwritten", () => {
+  const fixture = setup(() => assert.fail("Storage must not send requests"));
+  fixture.change("challenge-case-name", "Original");
+  fixture.save();
+  const valid = JSON.parse(fixture.storage.getItem(storageKey));
+  const malformed = ["{", "null", JSON.stringify({ ...valid, schema_version: 2 }),
+    JSON.stringify({ ...valid, code: "Never save code" })];
+  for (const mutate of [
+    (data) => { data.cases[0].case.bars[0].Open = "100"; },
+    (data) => { data.cases[0].case.bars[0].date = "2025-02-30"; },
+    (data) => { data.cases[0].case.decision_index = 99; },
+    (data) => { data.cases[0].case.expected_action = "sell"; },
+    (data) => { data.cases[0].case.entry_price = 100; },
+    (data) => { data.cases[0].result = { match: true }; },
+    (data) => { data.cases.push(data.cases[0]); },
+  ]) {
+    const data = JSON.parse(JSON.stringify(valid));
+    mutate(data);
+    malformed.push(JSON.stringify(data));
+  }
+  for (const raw of malformed) {
+    const storage = memoryStorage();
+    storage.setItem(storageKey, raw);
+    const ui = setup(() => assert.fail("Malformed data must not send requests"), { storage });
+    assert.match(ui.elements["challenge-storage-error"].textContent, /saved cases.*(malformed|schema)/i);
+    ui.change("challenge-case-name", "New case");
+    ui.save();
+    ui.change("saved-challenge-case", "Original", "change");
+    ui.load();
+    assert.equal(storage.getItem(storageKey), raw);
+    assert.equal(ui.elements["challenge-bars-list"].children.length, 3);
+    assert.equal(ui.elements["challenge-bar-1-date"].value, "2025-01-02");
+  }
+});
+
+test("loading a case invalidates an in-flight comparison even if its values are identical", async () => {
+  let finish;
+  const ui = setup(() => new Promise((resolve) => { finish = resolve; }));
+  ui.change("challenge-case-name", "Saved");
+  ui.save();
+  const pending = ui.click();
+  ui.load();
+  finish(response());
+  await pending;
+  assert.doesNotMatch(ui.elements["challenge-result"].textContent, /Match/);
+  assert.equal(ui.elements["challenge-error"].textContent, "");
+});
 
 test("adding and removing bars keeps labels, choices, and selected decision valid", async () => {
   const requests = [];

@@ -223,8 +223,23 @@ Placeholder code cannot be sent. Editing the case or starting another idea
 clears the previous comparison; responses for older inputs are discarded.
 The page checks the returned actions,
 decision date, match flag, and full code hash before displaying the comparison
-and a shortened hash. Saving cases is not implemented. The existing generation
-and SMA API routes are unchanged.
+and a shortened hash. The existing generation and SMA API routes are unchanged.
+
+Save case reuses `readCase()` to validate the visible case and requires a name
+of 1–100 characters and a nonblank trading idea. Cases are grouped by the
+trimmed, case-sensitive idea text, independent of code generation. Multiple
+named cases can belong to one idea; duplicate trimmed, case-sensitive names
+within that idea are rejected instead of overwritten. Loading restores all bars
+and decision fields and clears the old comparison, including pending responses.
+
+Browser `localStorage` key `replay.challengeCases` contains `schema_version: 1`
+and a `cases` array. Each entry contains exactly `idea`, `name`, and `case`;
+generated code and comparison results are never stored. Saved records and cases
+are validated before loading or writing. Malformed or unsupported data is left
+unchanged with a visible error. Unavailable or full storage also shows an error
+without claiming success. These cases are local to this browser and origin and
+can be lost when browser data is cleared. Export/import is not implemented yet;
+local saving is not a durable backup.
 
 Run `node --test test_generate.js test_challenge.js` for the generation and
 challenge script tests. These use mocked requests without executing rule code.

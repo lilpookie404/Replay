@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pandas as pd
+
 from openai import OpenAIError
 
 import web_app
@@ -233,6 +235,78 @@ class WebAppTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 502)
                 self.assertIn("AI response", response.get_json()["error"])
                 self.assertNotIn("text", response.get_json())
+
+
+class RuleHistoryAPITests(unittest.TestCase):
+    def setUp(self):
+        self.download = self.enterContext(patch("web_app.backtest.download_daily_prices"))
+        self.runner = self.enterContext(patch("web_app.run_rule_history"))
+        self.client = web_app.app.test_client()
+        self.payload = {
+            "code": DECIDE_CODE,
+            "ticker": " spy ", "start_date": "2025-01-01", "end_date": "2025-01-06",
+            "starting_cash": 1200,
+        }
+        index = pd.date_range("2025-01-01", periods=5, freq="D", name="Date")
+        self.download.return_value = pd.DataFrame(
+            {"Open": [100, 100, 120, 130, 115], "Close": [100, 110, 125, 120, 120]}, index=index
+        )
+
+    def test_valid_request_runs_downloaded_bars_and_returns_server_code_hash(self):
+        self.runner.return_value = {"daily": [], "trades": []}
+
+        response = self.client.post("/api/run-rule-history", json=self.payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["code_sha256"], hashlib.sha256(DECIDE_CODE.encode()).hexdigest())
+        self.assertEqual(response.get_json()["ticker"], "SPY")
+        self.runner.assert_called_once_with(DECIDE_CODE, [
+            {"date": f"2025-01-0{day}", "Open": opened, "Close": close}
+            for day, opened, close in [(1,100,100),(2,100,110),(3,120,125),(4,130,120),(5,115,120)]
+        ], 1200)
+
+    def test_invalid_inputs_and_missing_or_oversized_prices_do_not_reach_runner(self):
+        for payload in [{}, {**self.payload, "extra": 1}, {**self.payload, "code": " "},
+                        {**self.payload, "starting_cash": True},
+                        {**self.payload, "start_date": ""},
+                        {**self.payload, "code": "\ud800"}]:
+            with self.subTest(payload=payload):
+                response = self.client.post("/api/run-rule-history", json=payload)
+                self.assertEqual(response.status_code, 400)
+        self.download.return_value = pd.DataFrame(columns=["Open", "Close"])
+        response = self.client.post("/api/run-rule-history", json=self.payload)
+        self.assertEqual(response.status_code, 400)
+        self.download.return_value = pd.DataFrame(
+            {"Open": [100] * 366, "Close": [100] * 366},
+            index=pd.date_range("2025-01-01", periods=366, freq="D", name="Date"),
+        )
+        response = self.client.post("/api/run-rule-history", json=self.payload)
+        self.assertEqual(response.status_code, 400)
+        self.runner.assert_not_called()
+
+    def test_downloader_no_prices_error_is_a_safe_bad_request(self):
+        self.download.side_effect = RuntimeError(
+            "No daily prices returned for SPY in the requested date range."
+        )
+        response = self.client.post("/api/run-rule-history", json=self.payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("No daily prices", response.get_json()["error"])
+        self.runner.assert_not_called()
+
+    def test_oversized_request_is_rejected_before_downloader(self):
+        response = self.client.post(
+            "/api/run-rule-history", data=b" " * (1024 * 1024),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.download.assert_not_called()
+        self.runner.assert_not_called()
+
+    def test_runner_failure_is_safe_503(self):
+        self.runner.side_effect = RuntimeError("private docker path")
+        response = self.client.post("/api/run-rule-history", json=self.payload)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private docker path", response.get_data(as_text=True))
 
 
 class RuleChallengeAPITests(unittest.TestCase):

@@ -9,11 +9,14 @@ from openai import APITimeoutError
 import replay
 
 
+DECIDE_CODE = "def decide(history, position, entry_price):\n    return 'hold'"
+
+
 def strategy_response():
     return (
         "## Brief\nBuy when the fast average crosses above the slow average.\n\n"
         "## Explanation\nBuy on the 5/20 crossover and sell on the reverse crossover.\n\n"
-        "## Code\n```python\nraise RuntimeError('Generated code was executed')\n```"
+        f"## Code\n```python\n{DECIDE_CODE}\nraise RuntimeError('Generated code was executed')\n```"
     )
 
 
@@ -62,11 +65,74 @@ class ReplayTests(unittest.TestCase):
         self.assertIn("When it sells", instructions)
         self.assertIn("Key assumptions", instructions)
 
+    def test_strategy_request_defines_the_decide_contract(self):
+        client = Mock()
+        replay.request_strategy(client, "Buy a breakout.")
+
+        instructions = client.responses.create.call_args.kwargs["instructions"]
+        for requirement in [
+            "decide(history, position, entry_price)", "daily Open/Close", "current close",
+            "ordered list of dictionaries", "oldest to newest", "'date'", "YYYY-MM-DD",
+            "'Open'", "'Close'", "numeric prices",
+            "{'date': '2025-01-02', 'Open': 100.0, 'Close': 101.0}",
+            "'cash'", "'long'", "entry_price", "'buy'", "'sell'", "'hold'", "next open",
+        ]:
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, instructions)
+
+    def test_valid_decide_function_is_validated_without_execution(self):
+        code = DECIDE_CODE + "\nraise RuntimeError('Validation must not execute code')"
+        text = f"Explanation: Hold until a signal.\n```python\n{code}\n```"
+
+        self.assertEqual(replay.validate_response(text), ("Explanation: Hold until a signal.", code))
+
+    def test_missing_decide_function_is_rejected(self):
+        for code in [
+            "signals = []",
+            "def strategy(history, position, entry_price):\n    return 'hold'",
+            "def wrapper():\n    def decide(history, position, entry_price):\n        return 'hold'",
+            "class Strategy:\n    def decide(history, position, entry_price):\n        return 'hold'",
+            "async def decide(history, position, entry_price):\n    return 'hold'",
+        ]:
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(ValueError, "decide"):
+                    replay.validate_response(f"Explanation: Hold.\n```python\n{code}\n```")
+
+    def test_wrong_decide_parameters_are_rejected(self):
+        for parameters in [
+            "history, position", "prices, position, entry_price",
+            "history, entry_price, position", "history, position, entry_price, extra",
+            "history, position, entry_price, *args", "history, position, entry_price, **kwargs",
+            "history, position, *, entry_price", "history, position, entry_price, *, extra=None",
+        ]:
+            with self.subTest(parameters=parameters):
+                code = f"def decide({parameters}):\n    return 'hold'"
+                with self.assertRaisesRegex(ValueError, "parameters"):
+                    replay.validate_response(f"Explanation: Hold.\n```python\n{code}\n```")
+
+    def test_duplicate_top_level_decide_functions_are_rejected(self):
+        wrong_parameters = "def decide(history):\n    return 'hold'"
+        asynchronous = "async def decide(history, position, entry_price):\n    return 'hold'"
+        for first, second in [
+            (DECIDE_CODE, DECIDE_CODE), (DECIDE_CODE, wrong_parameters),
+            (wrong_parameters, DECIDE_CODE), (DECIDE_CODE, asynchronous),
+            (asynchronous, DECIDE_CODE),
+        ]:
+            with self.subTest(first=first, second=second):
+                text = f"Explanation: Hold.\n```python\n{first}\n\n{second}\n```"
+                with self.assertRaisesRegex(ValueError, "exactly one top-level.*decide"):
+                    replay.validate_response(text)
+
+    def test_invalid_python_in_decide_is_rejected(self):
+        text = "Explanation: Hold.\n```python\ndef decide(history, position, entry_price)\n    return 'hold'\n```"
+        with self.assertRaisesRegex(ValueError, "invalid Python"):
+            replay.validate_response(text)
+
     def test_parses_distinct_brief_explanation_and_code(self):
         text = (
             "## Brief\nBuy after a breakout and sell when the trend weakens.\n\n"
             "## Explanation\n### When it buys\nIt waits for the next day's open.\n\n"
-            "## Code\n```python\nsignals = []\n```"
+            f"## Code\n```python\n{DECIDE_CODE}\n```"
         )
         for response in [text, text.replace("\n", "\r\n")]:
             with self.subTest(response=response):
@@ -75,15 +141,15 @@ class ReplayTests(unittest.TestCase):
                     (
                         "Buy after a breakout and sell when the trend weakens.",
                         "### When it buys\nIt waits for the next day's open.",
-                        "signals = []",
+                        DECIDE_CODE,
                     ),
                 )
 
     def test_rejects_missing_or_repeated_brief(self):
         for text in [
-            "## Explanation\nBuy after a breakout.\n## Code\n```python\nsignals = []\n```",
+            f"## Explanation\nBuy after a breakout.\n## Code\n```python\n{DECIDE_CODE}\n```",
             "## Brief\nBuy after a breakout.\n## Explanation\nBuy after a breakout.\n"
-            "## Code\n```python\nsignals = []\n```",
+            f"## Code\n```python\n{DECIDE_CODE}\n```",
         ]:
             with self.subTest(text=text):
                 with self.assertRaisesRegex(ValueError, "brief"):
@@ -119,21 +185,21 @@ class ReplayTests(unittest.TestCase):
                     replay.validate_response(response)
 
     def test_extracts_explanation_and_code_before_or_after_prose(self):
-        code = "def strategy():\n    return []"
+        code = DECIDE_CODE
         cases = [
             (
                 "## Explanation\nBuy on a breakout.\n\n## Code\n"
-                "```python\ndef strategy():\n    return []\n```",
+                f"```python\n{code}\n```",
                 "Buy on a breakout.",
             ),
             (
-                "```python\ndef strategy():\n    return []\n```\n"
+                f"```python\n{code}\n```\n"
                 "Explanation: Buy on a breakout.",
                 "Explanation: Buy on a breakout.",
             ),
             (
                 "Buy on a breakout.\n\n"
-                "```python\ndef strategy():\n    return []\n```\n"
+                f"```python\n{code}\n```\n"
                 "\nExit when the price falls.",
                 "Buy on a breakout.\n\n\n\nExit when the price falls.",
             ),
@@ -184,7 +250,7 @@ class ReplayTests(unittest.TestCase):
 
         self.assertEqual(replay.parse_strategy_sections(text), (
             "Buy below RSI 30.", "Sell above RSI 70.",
-            "raise RuntimeError('Generated code was executed')",
+            DECIDE_CODE + "\nraise RuntimeError('Generated code was executed')",
         ))
 
     def test_request_timeout_shows_clear_error(self):

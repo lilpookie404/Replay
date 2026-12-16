@@ -1,3 +1,5 @@
+import hashlib
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -5,12 +7,16 @@ from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
 from openai import OpenAI, OpenAIError
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 import backtest
+import rule_challenge
+from rule_stream_runner import run_rule_history
 from replay import parse_strategy_sections, request_strategy
 
 
 app = Flask(__name__)
+MAX_CHALLENGE_REQUEST_BYTES = 256 * 1024
 
 SAFE_BACKTEST_INPUT_ERRORS = {
     backtest.HISTORY_LIMIT_ERROR,
@@ -61,6 +67,94 @@ def generate():
         return jsonify(error=str(error)), 502
 
     return jsonify(text=text, brief=brief, explanation=explanation, code=code)
+
+
+@app.post("/api/check-rule")
+def check_rule():
+    # One extra byte detects oversized streams before JSON parsing.
+    request.max_content_length = MAX_CHALLENGE_REQUEST_BYTES + 1
+    try:
+        body = request.stream.read(MAX_CHALLENGE_REQUEST_BYTES + 1)
+        if len(body) > MAX_CHALLENGE_REQUEST_BYTES:
+            raise RequestEntityTooLarge()
+        if not request.is_json:
+            return jsonify(error="Provide only code and case as a JSON object."), 400
+        payload = app.json.loads(body)
+    except RequestEntityTooLarge:
+        return jsonify(error="Rule challenge requests support at most 256 KiB."), 400
+    except (BadRequest, ValueError, RecursionError):
+        return jsonify(error="Provide a valid JSON object with only code and case."), 400
+    if not isinstance(payload, dict) or set(payload) != {"code", "case"}:
+        return jsonify(error="Provide only code and case as a JSON object."), 400
+
+    try:
+        result = rule_challenge.compare_challenge(payload["code"], payload["case"])
+    except ValueError:
+        return jsonify(error="Invalid rule challenge inputs."), 400
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return jsonify(error="Rule challenge is unavailable. Try again later."), 503
+    return jsonify(result)
+
+
+@app.post("/api/run-rule-history")
+def run_rule_history_api():
+    request.max_content_length = MAX_CHALLENGE_REQUEST_BYTES + 1
+    try:
+        body = request.stream.read(MAX_CHALLENGE_REQUEST_BYTES + 1)
+        if len(body) > MAX_CHALLENGE_REQUEST_BYTES:
+            return jsonify(error="Rule history requests support at most 256 KiB."), 400
+        if not request.is_json:
+            return jsonify(error="Provide rule history inputs as a JSON object."), 400
+        payload = app.json.loads(body)
+    except RequestEntityTooLarge:
+        return jsonify(error="Rule history requests support at most 256 KiB."), 400
+    except (BadRequest, ValueError, RecursionError):
+        return jsonify(error="Provide valid JSON rule history inputs."), 400
+    fields = {"code", "ticker", "start_date", "end_date", "starting_cash"}
+    if not isinstance(payload, dict) or set(payload) != fields:
+        return jsonify(error="Provide only code, ticker, start_date, end_date, and starting_cash."), 400
+    code = payload["code"]
+    try:
+        valid_code = (isinstance(code, str) and bool(code.strip())
+                      and len(code.encode("utf-8")) <= rule_challenge.MAX_RULE_BYTES)
+    except UnicodeEncodeError:
+        valid_code = False
+    if not valid_code:
+        return jsonify(error="Code must be nonblank UTF-8 text within the 64 KiB limit."), 400
+    if any(not isinstance(payload[field], str) or not payload[field].strip()
+           for field in ("ticker", "start_date", "end_date")):
+        return jsonify(error="Ticker and ISO start/end dates are required."), 400
+    cash = payload["starting_cash"]
+    try:
+        valid_cash = type(cash) in (int, float) and cash > 0 and math.isfinite(cash)
+    except OverflowError:
+        valid_cash = False
+    if not valid_cash:
+        return jsonify(error="starting_cash must be a positive finite number."), 400
+
+    try:
+        prices = backtest.download_daily_prices(payload["ticker"], payload["start_date"], payload["end_date"])
+        if prices.empty:
+            return jsonify(error="No daily prices were found for that date range."), 400
+        if len(prices) > 365:
+            return jsonify(error="Rule history supports at most 365 daily bars."), 400
+        bars = [
+            {"date": day.date().isoformat(), "Open": float(row["Open"]), "Close": float(row["Close"])}
+            for day, row in prices.iterrows()
+        ]
+        report = run_rule_history(code, bars, cash)
+    except RuntimeError as error:
+        if str(error).startswith("No daily prices returned for "):
+            return jsonify(error="No daily prices were found for that date range."), 400
+        return jsonify(error="Rule history runner is unavailable. Try again later."), 503
+    except ValueError:
+        return jsonify(error="Invalid rule history inputs or price data."), 400
+    except (OSError, subprocess.SubprocessError):
+        return jsonify(error="Rule history runner is unavailable. Try again later."), 503
+
+    return jsonify({**report, "ticker": payload["ticker"].strip().upper(),
+                    "start_date": payload["start_date"], "end_date": payload["end_date"],
+                    "code_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest()})
 
 
 @app.post("/api/backtest-example")

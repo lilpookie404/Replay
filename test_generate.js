@@ -6,6 +6,7 @@ const { runInNewContext } = require("node:vm");
 const script = readFileSync(`${__dirname}/static/generate.js`, "utf8");
 
 function setup(fetch) {
+  const codeEvents = [];
   function element(tagName = "div") {
     return {
       tagName,
@@ -16,6 +17,7 @@ function setup(fetch) {
       hidden: false,
       open: false,
       attributes: {},
+      dataset: {},
       listeners: {},
       get textContent() { return this.children.map((child) => child.textContent).join(""); },
       set textContent(value) { this.children = value ? [{ textContent: value }] : []; },
@@ -65,11 +67,15 @@ function setup(fetch) {
     createElement: (tagName) => element(tagName),
     createElementNS: (namespaceURI, tagName) => Object.assign(element(tagName), { namespaceURI }),
     createTextNode: (textContent) => ({ tagName: "#text", textContent }),
-  }, fetch });
+    dispatchEvent: (event) => codeEvents.push({
+      type: event.type, ready: elements["code-output"].dataset.ready,
+      code: elements["code-output"].textContent,
+    }),
+  }, fetch, Event });
   const click = elements["generate-strategy"].listeners.click;
   assert.equal(typeof click, "function", "Generate strategy must have a click handler.");
   return {
-    elements, click, smaClick: elements["run-chosen-sma"].listeners.click,
+    elements, click, codeEvents, smaClick: elements["run-chosen-sma"].listeners.click,
   };
 }
 
@@ -107,10 +113,60 @@ test("generation sends JSON, prevents duplicate requests, and renders results as
   assert.equal(elements["brief-idea"].textContent, "Buy a breakout.");
   assert.equal(elements["brief-summary"].textContent, brief);
   assert.equal(elements["explanation-placeholder"].hidden, true);
-  assert.equal(elements["code-note"].textContent, "Generated code is for inspection only.");
+  assert.equal(elements["code-note"].textContent, "Check this generated rule against one synthetic case below.");
   assert.equal(button.disabled, false);
   assert.equal(button.textContent, "Generate strategy");
   assert.equal(button.attributes["aria-busy"], undefined);
+});
+
+test("only a valid generation marks code ready and signals a challenge reset", async () => {
+  let finish;
+  const { elements, click, codeEvents } = setup(() => new Promise((resolve) => { finish = resolve; }));
+  assert.equal(elements["code-output"].dataset.ready, "false");
+  const pending = click();
+  assert.equal(elements["code-output"].dataset.ready, "false");
+  assert.equal(codeEvents.at(-1).type, "replay:code-changed");
+  assert.equal(codeEvents.at(-1).ready, "false");
+  const code = "# café\r\ndef decide(history, position, entry_price):\r\n    return 'buy'\r\n";
+  finish({ ok: true, json: async () => ({ brief: "Buy.", explanation: "Buy a signal.", code }) });
+  await pending;
+  assert.equal(elements["code-output"].dataset.ready, "true");
+  assert.deepEqual(codeEvents.at(-1), { type: "replay:code-changed", ready: "true", code });
+  elements.idea.listeners.input();
+  assert.equal(elements["code-output"].dataset.ready, "false");
+  assert.equal(codeEvents.at(-1).ready, "false");
+});
+
+test("new and failed generations invalidate previously ready code", async () => {
+  for (const failure of [
+    async () => ({ ok: false, json: async () => ({ error: "Try again." }) }),
+    async () => ({ ok: true, json: async () => ({ brief: "Missing code", explanation: "Invalid" }) }),
+    async () => { throw new Error("Disconnected"); },
+  ]) {
+    let attempt = 0;
+    const { elements, click, codeEvents } = setup(() => ++attempt === 1
+      ? Promise.resolve({ ok: true, json: async () => ({ brief: "Buy.", explanation: "Buy.", code: "# ready" }) })
+      : failure());
+    await click();
+    assert.equal(elements["code-output"].dataset.ready, "true");
+    const eventsBefore = codeEvents.length;
+    const pending = click();
+    assert.equal(elements["code-output"].dataset.ready, "false");
+    await pending;
+    assert.equal(elements["code-output"].dataset.ready, "false");
+    assert.ok(codeEvents.slice(eventsBefore).every((event) => event.ready === "false"));
+  }
+});
+
+test("a generation for an edited idea cannot make code ready", async () => {
+  let finish;
+  const { elements, click } = setup(() => new Promise((resolve) => { finish = resolve; }));
+  const pending = click();
+  elements.idea.value = "A newer idea";
+  elements.idea.listeners.input();
+  finish({ ok: true, json: async () => ({ brief: "Buy.", explanation: "Buy.", code: "# old idea" }) });
+  await pending;
+  assert.equal(elements["code-output"].dataset.ready, "false");
 });
 
 test("explanation formats headings, paragraphs, lists, and inline terms safely", async () => {
@@ -203,7 +259,7 @@ test("success followed by failure restores the initial placeholder and note", as
   });
   await click();
   assert.equal(elements["explanation-placeholder"].hidden, true);
-  assert.equal(elements["code-note"].textContent, "Generated code is for inspection only.");
+  assert.equal(elements["code-note"].textContent, "Check this generated rule against one synthetic case below.");
 
   elements.idea.value = "Sell on a breakdown.";
   const pending = click();

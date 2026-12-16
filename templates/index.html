@@ -8,6 +8,8 @@
   <title>Replay | Your strategy workspace</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <script src="{{ url_for('static', filename='generate.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='challenge.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='history.js') }}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to workspace</a>
@@ -29,7 +31,7 @@
         <h1 id="page-title">Give your idea<br><em>a second look.</em></h1>
       </div>
       <div class="intro-note">
-        <p>Write an idea, inspect the logic,<br>then run a reviewed SMA simulation.</p>
+        <p>Write an idea, inspect the logic,<br>then run it on daily history.</p>
         <p class="preview-note">Generate a strategy to inspect its logic.</p>
       </div>
     </section>
@@ -85,19 +87,112 @@
             <button class="copy-button" type="button" disabled>Copy code</button>
           </div>
           <pre><code id="code-output"><span class="code-comment"># Your strategy code will appear here.
-# Generated code is for inspection only.</span></code></pre>
+# Inspect the generated rule, then challenge its decisions.</span></code></pre>
           <p id="code-note" class="code-note">Awaiting your first idea.</p>
         </article>
       </section>
     </div>
 
-    <section class="backtest-card" aria-labelledby="backtest-title">
+    <section id="rule-challenge" class="challenge-card" aria-labelledby="challenge-title">
       <div class="section-heading">
         <span class="step" aria-hidden="true">03</span>
-        <h2 id="backtest-title">Run a reviewed SMA simulation.</h2>
-        <span class="tag backtest-tag">Reviewed SMA · Simulation only</span>
+        <h2 id="challenge-title">Synthetic rule challenge</h2>
       </div>
-      <p class="field-hint">This reviewed crossover rule buys when the fast SMA crosses above the slow SMA and sells when it crosses below.</p>
+      <p class="field-hint" id="challenge-hint">Use invented daily prices to describe one case. Only bars through the decision day are used to check the generated rule.</p>
+      <div id="challenge-form" class="challenge-form" role="form" aria-labelledby="challenge-title" aria-describedby="challenge-hint">
+        <div>
+          <div class="challenge-storage">
+            <div class="field">
+              <label for="challenge-case-name">Case name</label>
+              <input id="challenge-case-name" name="case_name" type="text" maxlength="100" placeholder="e.g. Entry after a rise" aria-describedby="challenge-storage-hint">
+            </div>
+            <button id="save-challenge-case" class="button" type="button" disabled>Save case</button>
+            <div class="field">
+              <label for="saved-challenge-case">Saved cases for this idea</label>
+              <select id="saved-challenge-case" disabled aria-describedby="challenge-storage-hint"><option value="">No saved cases for this idea</option></select>
+            </div>
+            <button id="load-challenge-case" class="button" type="button" disabled>Load case</button>
+          </div>
+          <p id="challenge-storage-hint" class="field-hint">Cases are grouped by the trading idea above and saved only in this browser. Clearing browser data can remove them.</p>
+          <div class="challenge-retest">
+            <button id="retest-saved-cases" class="button" type="button" disabled aria-describedby="retest-hint">Retest saved cases</button>
+            <p id="retest-hint" class="field-hint">Check every case saved for this idea against the current generated code. A pass means the reported action matched that case; it does not verify the strategy.</p>
+          </div>
+          <p id="retest-results" class="challenge-result" role="status" aria-live="polite" aria-atomic="true">No saved cases retested yet.</p>
+          <pre id="retest-mismatch" hidden></pre>
+          <p id="retest-error" class="field-hint" role="alert" aria-atomic="true"></p>
+          <div class="challenge-backup">
+            <button id="export-challenge-cases" class="button" type="button" disabled aria-describedby="challenge-backup-hint">Export cases</button>
+            <div class="field">
+              <label for="import-challenge-cases">Import cases (JSON, up to 5 MiB)</label>
+              <input id="import-challenge-cases" type="file" accept=".json,application/json" disabled aria-describedby="challenge-backup-hint">
+            </div>
+          </div>
+          <p id="challenge-backup-hint" class="field-hint">Export downloads all saved ideas and cases, including trading idea text. Keep the backup file somewhere safe. Import adds cases and rejects duplicate idea-and-name pairs.</p>
+          <p id="challenge-storage-status" class="field-hint" role="status" aria-atomic="true"></p>
+          <p id="challenge-storage-error" class="field-hint" role="alert" aria-atomic="true"></p>
+        </div>
+        <fieldset class="challenge-bars">
+          <legend>Synthetic daily bars</legend>
+          <p class="field-hint" id="challenge-bars-hint">Use 1 to 365 bars. Keep dates in order, oldest first. Open and Close must be positive prices.</p>
+          <div id="challenge-bars-list" class="challenge-bars-list" role="region" aria-label="Editable synthetic bars" tabindex="0">
+          {% for day, opening_price, closing_price in [('2025-01-02', 100, 101), ('2025-01-03', 102, 103), ('2025-01-06', 104, 105)] %}
+          <fieldset class="challenge-bar">
+            <legend>Bar {{ loop.index }}</legend>
+            <div class="challenge-bar-fields">
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-date">Date</label><input id="challenge-bar-{{ loop.index }}-date" name="bar_{{ loop.index }}_date" type="date" value="{{ day }}"></div>
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-open">Open</label><input id="challenge-bar-{{ loop.index }}-open" name="bar_{{ loop.index }}_open" type="number" min="0" step="any" value="{{ opening_price }}"></div>
+              <div class="field"><label for="challenge-bar-{{ loop.index }}-close">Close</label><input id="challenge-bar-{{ loop.index }}-close" name="bar_{{ loop.index }}_close" type="number" min="0" step="any" value="{{ closing_price }}"></div>
+            </div>
+          </fieldset>
+          {% endfor %}
+          </div>
+          <div class="challenge-bar-actions">
+            <button id="add-challenge-bar" class="button" type="button" disabled aria-controls="challenge-bars-list challenge-decision-day" aria-describedby="challenge-bars-hint">Add bar</button>
+            <button id="remove-challenge-bar" class="button" type="button" disabled aria-controls="challenge-bars-list challenge-decision-day" aria-describedby="challenge-bars-hint">Remove last bar</button>
+            <p id="challenge-bar-count" class="field-hint" role="status">3 of 365 bars</p>
+          </div>
+        </fieldset>
+        <div class="challenge-fields">
+          <div class="field">
+            <label for="challenge-decision-day">Decision day</label>
+            <select id="challenge-decision-day" name="decision_index" aria-describedby="challenge-decision-hint">
+              <option value="0">Bar 1</option><option value="1" selected>Bar 2</option><option value="2">Bar 3</option>
+            </select>
+            <p class="field-hint" id="challenge-decision-hint">Decide at this bar's close. Later bars stay out of the rule's input.</p>
+          </div>
+          <div class="field">
+            <label for="challenge-position">Starting position</label>
+            <select id="challenge-position" name="position"><option value="cash" selected>Cash</option><option value="long">Long</option></select>
+          </div>
+          <div class="field">
+            <label for="challenge-entry-price">Entry price (long only)</label>
+            <input id="challenge-entry-price" name="entry_price" type="number" min="0" step="any" placeholder="e.g. 100" aria-describedby="challenge-entry-hint">
+            <p class="field-hint" id="challenge-entry-hint">Leave blank in cash. Enter a positive price when long.</p>
+          </div>
+          <div class="field">
+            <label for="challenge-expected-action">Expected action</label>
+            <select id="challenge-expected-action" name="expected_action" aria-describedby="challenge-action-hint"><option value="buy" selected>Buy</option><option value="sell">Sell</option><option value="hold">Hold</option></select>
+            <p class="field-hint" id="challenge-action-hint">Cash can buy or hold. Long can sell or hold.</p>
+          </div>
+        </div>
+        <div class="challenge-actions">
+          <button id="check-generated-rule" class="button button-primary" type="button" disabled aria-describedby="challenge-availability">Check generated rule</button>
+          <p class="field-hint" id="challenge-availability">Generate a strategy before checking this synthetic case.</p>
+        </div>
+        <div id="challenge-result" class="challenge-result" role="status" aria-live="polite" aria-atomic="true">No challenge checked yet.</div>
+        <p id="challenge-error" class="field-hint" role="alert" aria-atomic="true"></p>
+      </div>
+      <p class="field-hint">A match covers this synthetic case only. It does not verify the whole rule.</p>
+    </section>
+
+    <section class="backtest-card" aria-labelledby="backtest-title">
+      <div class="section-heading">
+        <span class="step" aria-hidden="true">04</span>
+        <h2 id="backtest-title">Run a historical simulation.</h2>
+        <span class="tag backtest-tag">Simulation only</span>
+      </div>
+      <p class="field-hint">Run the generated rule, or choose the reviewed SMA crossover, which buys when the fast SMA crosses above the slow SMA and sells when it crosses below.</p>
       <div class="backtest-fields">
         <div class="field"><label for="ticker">US stock ticker</label><input id="ticker" name="ticker" type="text" placeholder="AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
         <div class="field"><label for="start-date">Start date</label><input id="start-date" name="start_date" type="date"></div>
@@ -107,10 +202,27 @@
         <div class="field"><span class="field-label" id="cash-label">Starting cash</span><p class="static-value" aria-labelledby="cash-label">$100,000</p></div>
       </div>
       <div class="backtest-actions">
+        <button id="run-rule-history" class="button button-primary" type="button" disabled aria-describedby="rule-history-note">Run generated rule</button>
         <button id="run-chosen-sma" class="button button-primary" type="button" aria-describedby="chosen-sma-note">Run chosen SMA</button>
       </div>
+      <p id="rule-history-note" class="field-hint">Generate a strategy first. Run generated rule uses the visible code, ticker, dates, and $100,000 starting cash; SMA periods apply only to Run chosen SMA. Up to 365 daily bars, long/cash, whole shares, next-open fills, no fees or slippage. Final-day signals have no next bar to fill.</p>
       <p id="chosen-sma-note" class="field-hint">Run chosen SMA uses your fast and slow periods: 2 ≤ fast &lt; slow ≤ 100 days. It does not backtest arbitrary generated ideas or execute generated code.</p>
       <p class="field-hint">Start date is included. End date is excluded.</p>
+    </section>
+
+    <section class="results-card" aria-labelledby="history-title">
+      <div class="panel-heading"><h2 id="history-title">Generated rule history</h2><span id="history-status" class="tag" role="status">No generated rule run yet</span></div>
+      <p id="history-error" class="field-hint" role="alert" aria-atomic="true"></p>
+      <p id="history-summary" class="field-hint" aria-live="polite"></p>
+      <p id="history-code-hash" class="code-note"></p>
+      <figure>
+        <figcaption>Generated rule equity (USD)</figcaption>
+        <div class="chart-area">
+          <svg id="history-equity-chart" class="series-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Generated rule equity: no data yet" hidden></svg>
+          <p id="history-equity-empty" class="chart-empty">Run the generated rule to plot daily equity.</p>
+        </div>
+        <div class="chart-footer"><span id="history-equity-values">Equity (USD)</span><span id="history-equity-dates">Trading dates</span></div>
+      </figure>
     </section>
 
     <dialog id="example-error-dialog" class="example-error-dialog" aria-labelledby="example-error-title">

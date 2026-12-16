@@ -41,11 +41,21 @@ def validate_response(text):
     if not code.strip():
         raise ValueError("AI response contains an empty Python code block.")
     try:
-        ast.parse(code)
+        module = ast.parse(code)
     except SyntaxError as error:
         raise ValueError(
             f"AI response contains invalid Python (line {error.lineno}: {error.msg})."
         ) from error
+
+    functions = [node for node in module.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "decide"]
+    if len(functions) != 1 or not isinstance(functions[0], ast.FunctionDef):
+        raise ValueError("AI response must contain exactly one top-level synchronous decide(history, position, entry_price) function.")
+    parameters = functions[0].args
+    if ([arg.arg for arg in parameters.posonlyargs + parameters.args]
+            != ["history", "position", "entry_price"]
+            or parameters.vararg or parameters.kwarg or parameters.kwonlyargs):
+        raise ValueError("AI response decide function must have exactly the parameters history, position, entry_price, in that order.")
 
     explanation = "\n".join(
         line for line in prose.splitlines()
@@ -89,29 +99,29 @@ def request_strategy(client, idea):
             "sells, and Key assumptions. Do not repeat the Brief there. "
             "Explain technical terms briefly and avoid a line-by-line code "
             "walkthrough. Put Python inside one fenced ```python code block "
-            "under ## Code. "
-            "State signal timing, fill timing and prices, and return accounting; "
-            "use the same conventions in the explanation, trade log, and code. "
-            "For next-bar execution, leave a signal unfilled when there is no "
-            "following bar; never fall back to that signal bar's Close. "
-            "Leave unfinished positions open unless the user requests a final "
-            "sale; record missing exits and realized trade returns as None, "
-            "and distinguish unrealized P&L from realized results. "
-            "For any supported positive quantity, calculate trade P&L as "
-            "(exit_or_mark_price - entry_price) * qty and the fractional "
-            "return as P&L / (entry_price * qty). Quantity changes currency "
-            "P&L, not the fractional return for the same price move. Apply "
-            "this to both realized and unrealized returns, and validate "
-            "denominators. State the capital denominator for any portfolio "
-            "summary return. Calculate win/loss summaries using boolean "
-            "masks on realized P&L, with defined handling of empty groups. "
+            "under ## Code. Define exactly one top-level synchronous function named "
+            "decide(history, position, entry_price) with exactly those three "
+            "parameters in that order. history is an ordered list of dictionaries "
+            "representing daily Open/Close bars, ordered by date from oldest to newest "
+            "through the current close. Each dictionary has exactly the keys 'date', "
+            "'Open', and 'Close', for example "
+            "{'date': '2025-01-02', 'Open': 100.0, 'Close': 101.0}. "
+            "'date' is a YYYY-MM-DD string; 'Open' and 'Close' are numeric prices. "
+            "Access bars by dictionary keys, not as a DataFrame; do not use future data. "
+            "position is either 'cash' or 'long'. entry_price is the entry fill "
+            "price only when long; when in cash it is None. Return exactly one "
+            "of the strings 'buy', 'sell', or 'hold'. A trade would fill at the "
+            "next open, never the current close. If there is no following bar, "
+            "the trade would remain unfilled. Keep the explanation consistent "
+            "with this timing and the decision function. Generate only the "
+            "decision logic, without execution, trade logs, or P&L accounting. "
             "Wait for complete rolling windows before comparing indicators, "
             "unless the user explicitly requests a different warm-up rule. "
             "Validate rolling windows as positive integers before calculation; "
             "for fast and slow moving averages require slow >= fast. "
-            "Provide one complete implementation without placeholder trade "
-            "logic or discarded backtest loops. Check all execution paths, "
-            "including final-bar signals and open positions, for contradictions "
+            "Return 'hold' while required indicator history is unavailable. "
+            "Provide one complete implementation without placeholder logic. "
+            "Check all execution paths for contradictions "
             "with the explanation and the user's requirements before responding. "
             "List any required dependencies. "
             "Do not execute the code or place trades."

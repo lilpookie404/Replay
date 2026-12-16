@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
   <script src="{{ url_for('static', filename='generate.js') }}" defer></script>
   <script src="{{ url_for('static', filename='challenge.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='history.js') }}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to workspace</a>
@@ -30,7 +31,7 @@
         <h1 id="page-title">Give your idea<br><em>a second look.</em></h1>
       </div>
       <div class="intro-note">
-        <p>Write an idea, inspect the logic,<br>then run a reviewed SMA simulation.</p>
+        <p>Write an idea, inspect the logic,<br>then run it on daily history.</p>
         <p class="preview-note">Generate a strategy to inspect its logic.</p>
       </div>
     </section>
@@ -188,10 +189,10 @@
     <section class="backtest-card" aria-labelledby="backtest-title">
       <div class="section-heading">
         <span class="step" aria-hidden="true">04</span>
-        <h2 id="backtest-title">Run a reviewed SMA simulation.</h2>
-        <span class="tag backtest-tag">Reviewed SMA · Simulation only</span>
+        <h2 id="backtest-title">Run a historical simulation.</h2>
+        <span class="tag backtest-tag">Simulation only</span>
       </div>
-      <p class="field-hint">This reviewed crossover rule buys when the fast SMA crosses above the slow SMA and sells when it crosses below.</p>
+      <p class="field-hint">Run the generated rule, or choose the reviewed SMA crossover, which buys when the fast SMA crosses above the slow SMA and sells when it crosses below.</p>
       <div class="backtest-fields">
         <div class="field"><label for="ticker">US stock ticker</label><input id="ticker" name="ticker" type="text" placeholder="AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
         <div class="field"><label for="start-date">Start date</label><input id="start-date" name="start_date" type="date"></div>
@@ -201,10 +202,27 @@
         <div class="field"><span class="field-label" id="cash-label">Starting cash</span><p class="static-value" aria-labelledby="cash-label">$100,000</p></div>
       </div>
       <div class="backtest-actions">
+        <button id="run-rule-history" class="button button-primary" type="button" disabled aria-describedby="rule-history-note">Run generated rule</button>
         <button id="run-chosen-sma" class="button button-primary" type="button" aria-describedby="chosen-sma-note">Run chosen SMA</button>
       </div>
+      <p id="rule-history-note" class="field-hint">Generate a strategy first. Run generated rule uses the visible code, ticker, dates, and $100,000 starting cash; SMA periods apply only to Run chosen SMA. Up to 365 daily bars, long/cash, whole shares, next-open fills, no fees or slippage. Final-day signals have no next bar to fill.</p>
       <p id="chosen-sma-note" class="field-hint">Run chosen SMA uses your fast and slow periods: 2 ≤ fast &lt; slow ≤ 100 days. It does not backtest arbitrary generated ideas or execute generated code.</p>
       <p class="field-hint">Start date is included. End date is excluded.</p>
+    </section>
+
+    <section class="results-card" aria-labelledby="history-title">
+      <div class="panel-heading"><h2 id="history-title">Generated rule history</h2><span id="history-status" class="tag" role="status">No generated rule run yet</span></div>
+      <p id="history-error" class="field-hint" role="alert" aria-atomic="true"></p>
+      <p id="history-summary" class="field-hint" aria-live="polite"></p>
+      <p id="history-code-hash" class="code-note"></p>
+      <figure>
+        <figcaption>Generated rule equity (USD)</figcaption>
+        <div class="chart-area">
+          <svg id="history-equity-chart" class="series-chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Generated rule equity: no data yet" hidden></svg>
+          <p id="history-equity-empty" class="chart-empty">Run the generated rule to plot daily equity.</p>
+        </div>
+        <div class="chart-footer"><span id="history-equity-values">Equity (USD)</span><span id="history-equity-dates">Trading dates</span></div>
+      </figure>
     </section>
 
     <dialog id="example-error-dialog" class="example-error-dialog" aria-labelledby="example-error-title">

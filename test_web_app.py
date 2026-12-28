@@ -13,6 +13,7 @@ import pandas as pd
 
 from openai import OpenAIError
 
+import request_limits
 import web_app
 
 
@@ -25,6 +26,7 @@ DECIDE_CODE = (
 
 class WebAppTests(unittest.TestCase):
     def setUp(self):
+        request_limits.generation.starts.clear()
         self.enterContext(
             patch.dict(os.environ, {"OPENAI_API_KEY": "fake-key-for-tests"}, clear=True)
         )
@@ -247,6 +249,7 @@ class WebAppTests(unittest.TestCase):
 
 class RuleHistoryAPITests(unittest.TestCase):
     def setUp(self):
+        request_limits.historical_runs.starts.clear()
         self.download = self.enterContext(patch("web_app.backtest.download_daily_prices"))
         self.runner = self.enterContext(patch("web_app.run_rule_history"))
         self.client = web_app.app.test_client()
@@ -467,6 +470,7 @@ class RuleChallengeAPITests(unittest.TestCase):
 
 class ExampleBacktestTests(unittest.TestCase):
     def setUp(self):
+        request_limits.historical_runs.starts.clear()
         self.run_backtest = self.enterContext(patch("backtest.run_backtest"))
         self.openai = self.enterContext(patch("web_app.OpenAI"))
         self.load_dotenv = self.enterContext(patch("web_app.load_dotenv"))
@@ -613,6 +617,7 @@ class ExampleBacktestTests(unittest.TestCase):
 
 class SMABacktestTests(unittest.TestCase):
     def setUp(self):
+        request_limits.historical_runs.starts.clear()
         self.run_backtest = self.enterContext(patch("backtest.run_backtest"))
         self.client = web_app.app.test_client()
         self.payload = {
